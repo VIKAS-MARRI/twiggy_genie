@@ -921,10 +921,12 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             start_time = time.perf_counter()
             turn_deadline = _monotonic_fn() + TURN_TIMEOUT_SECONDS
             tool_calls_count = 0
+            llm_calls = 0
             prompt_tokens = 0
             output_tokens = 0
             total_tokens = 0
-            model_name = get_genie_model()
+            configured_model = get_genie_model()
+            model_name = "none"
             order_placed = False
             pending_conf_after = False
             pending_ack_after = False
@@ -932,7 +934,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
 
             yield _sse_event(
                 "meta",
-                {"conversation_id": str(conv_id), "model": model_name},
+                {"conversation_id": str(conv_id), "model": configured_model},
             )
 
             # Persist the user's message BEFORE calling MCP or LLM.
@@ -1169,6 +1171,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                 for _round in range(MAX_TOOL_ROUNDS):
                                     if _monotonic_fn() >= turn_deadline:
                                         raise RuntimeError(FRIENDLY_LLM_ERROR)
+                                    llm_calls += 1
                                     if _llm_provider is not None:
                                         llm_res = await llm_fn(
                                             system_prompt, contents, tool_declarations
@@ -1395,9 +1398,10 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
 
             # Eval telemetry log (NO tokens, passwords, API keys, or message bodies).
             logger.info(
-                "genie_eval conv_id=%s model=%s latency_ms=%d tool_calls=%d prompt_tokens=%d output_tokens=%d total_tokens=%d order_placed=%s",
+                "genie_eval conv_id=%s model=%s llm_calls=%d latency_ms=%d tool_calls=%d prompt_tokens=%d output_tokens=%d total_tokens=%d order_placed=%s",
                 conv_id,
                 model_name,
+                llm_calls,
                 latency_ms,
                 tool_calls_count,
                 prompt_tokens,
@@ -1411,6 +1415,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 {
                     "conversation_id": str(conv_id),
                     "model": model_name,
+                    "llm_calls": llm_calls,
                     "latency_ms": latency_ms,
                     "tool_calls_count": tool_calls_count,
                     "prompt_tokens": prompt_tokens,

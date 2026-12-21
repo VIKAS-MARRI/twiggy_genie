@@ -28,41 +28,16 @@ def _find_free_port() -> int:
 
 
 @pytest.fixture(scope="module")
-def live_genie_url():
-    port = _find_free_port()
-    base_url = f"http://127.0.0.1:{port}"
-    orig_clock = mcp_server._clock_provider
-    orig_mcp_url = genie._mcp_url_provider
-    mcp_server._clock_provider = lambda: datetime(2026, 12, 21, 12, 0, tzinfo=IST)
-    genie._mcp_url_provider = lambda: f"{base_url}/mcp"
-
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-
-    deadline = time.time() + 15
-    while time.time() < deadline:
-        try:
-            with httpx2.Client(timeout=1.0) as c:
-                if c.get(f"{base_url}/openapi.json").status_code == 200:
-                    break
-        except Exception:
-            time.sleep(0.1)
-    else:
-        server.should_exit = True
-        mcp_server._clock_provider = orig_clock
-        genie._mcp_url_provider = orig_mcp_url
-        raise RuntimeError("Live server failed to start")
-
+def live_genie_url(shared_live_server_url: str):
+    orig_mono = genie._monotonic_fn
+    # Keep the fake-model integration tests immune to transient Neon latency spikes
+    # hitting the 45s production turn cap (production TURN_TIMEOUT_SECONDS is unchanged).
+    genie._monotonic_fn = lambda: 100.0
     try:
-        yield base_url
+        yield shared_live_server_url
     finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        mcp_server._clock_provider = orig_clock
-        genie._mcp_url_provider = orig_mcp_url
         genie._llm_provider = None
+        genie._monotonic_fn = orig_mono
 
 
 @pytest.fixture
@@ -291,22 +266,43 @@ def test_preview_then_yes_no_unclear_and_cart_changed(
 
         return _llm
 
-    # 1. YES places exactly 1 order
+    # 1. YES places exactly 1 order via code confirmation gate (model="none", llm_calls=0)
     genie._llm_provider = _make_preview_llm(1)
     _, ev1 = _chat(live_genie_url, token, "add D0001 and preview")
     conv_id = _event_of(ev1, "meta")[0]["conversation_id"]
-    assert _event_of(ev1, "done")[0]["pending_confirmation"] is True
-    assert _event_of(ev1, "done")[0]["order_placed"] is False
+    done1 = _event_of(ev1, "done")[0]
+    assert done1["pending_confirmation"] is True
+    assert done1["order_placed"] is False
+    assert done1["llm_calls"] == 2
 
     _, ev_yes = _chat(live_genie_url, token, "yes", conv_id)
-    assert _event_of(ev_yes, "done")[0]["order_placed"] is True
+    done_yes = _event_of(ev_yes, "done")[0]
+    assert done_yes["order_placed"] is True
+    assert done_yes["model"] == "none"
+    assert done_yes["llm_calls"] == 0
 
-    # 2. NO places 0 orders and clears pending
+    # Verify persisted assistant row also records model="none"
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT model FROM genie_messages
+                WHERE conversation_id = %s AND role = 'assistant'
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """,
+                (conv_id,),
+            )
+            assert cur.fetchone()[0] == "none"
+
+    # 2. NO places 0 orders and clears pending (model="none", llm_calls=0)
     genie._llm_provider = _make_preview_llm(1)
     _, ev2 = _chat(live_genie_url, token, "order again", conv_id)
     assert _event_of(ev2, "done")[0]["pending_confirmation"] is True
     _, ev_no = _chat(live_genie_url, token, "no", conv_id)
-    assert _event_of(ev_no, "done")[0]["order_placed"] is False
+    done_no = _event_of(ev_no, "done")[0]
+    assert done_no["order_placed"] is False
+    assert done_no["model"] == "none"
+    assert done_no["llm_calls"] == 0
 
     # 3. Unclear reply ("maybe") does NOT place AND clears stale pending so next "yes" doesn't place!
     genie._llm_provider = _make_preview_llm(1)

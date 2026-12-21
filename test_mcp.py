@@ -40,44 +40,8 @@ def _find_free_port() -> int:
 
 
 @pytest.fixture(scope="module")
-def live_server_url():
-    """Start the real FastAPI + Streamable HTTP /mcp server on an ephemeral port."""
-    port = _find_free_port()
-    orig_clock = mcp_server._clock_provider
-    # Fixed daytime IST clock so R001 / R007 (10:00-23:00 IST) are deterministically open.
-    mcp_server._clock_provider = lambda: datetime(2026, 12, 21, 12, 0, tzinfo=IST)
-
-    config = uvicorn.Config(
-        app,
-        host="127.0.0.1",
-        port=port,
-        log_level="error",
-    )
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-
-    base_url = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 15
-    while time.time() < deadline:
-        try:
-            with httpx2.Client(timeout=1.0) as c:
-                r = c.get(f"{base_url}/openapi.json")
-                if r.status_code == 200:
-                    break
-        except Exception:
-            time.sleep(0.1)
-    else:
-        server.should_exit = True
-        mcp_server._clock_provider = orig_clock
-        raise RuntimeError("Live uvicorn server failed to start in time")
-
-    try:
-        yield base_url
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        mcp_server._clock_provider = orig_clock
+def live_server_url(shared_live_server_url: str) -> str:
+    return shared_live_server_url
 
 
 @pytest.fixture

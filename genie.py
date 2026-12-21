@@ -43,10 +43,28 @@ from db import get_connection
 logger = logging.getLogger("twiggy.genie")
 
 DEFAULT_MODEL = "gemini-helium"
+DEFAULT_FALLBACK_MODEL = "gemini-4-hydrogen"
+DEFAULT_TERTIARY_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_MODEL_CHAIN: tuple[str, ...] = (
+    DEFAULT_MODEL,
+    DEFAULT_FALLBACK_MODEL,
+    DEFAULT_TERTIARY_MODEL,
+)
+MODEL_THINKING_LEVELS: dict[str, str] = {
+    "gemini-helium": "LOW",
+    "gemini-3.5-flash-lite": "MINIMAL",
+}
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+LLM_CALL_TIMEOUT_SECONDS = 20.0
+TURN_TIMEOUT_SECONDS = 45.0
+MODEL_COOLDOWN_SECONDS = 60.0
 MAX_TOOL_ROUNDS = 8
 MAX_HISTORY_MESSAGES = 30
 MAX_LLM_RETRIES = 2
+RETRY_BACKOFF_SECONDS = (0.5, 1.0)
+FRIENDLY_LLM_ERROR = (
+    "The AI assistant is temporarily busy right now. Please try again in a moment."
+)
 
 # Tool NEVER exposed to the LLM under any circumstance.
 FORBIDDEN_LLM_TOOLS = frozenset({"place_order"})
@@ -209,6 +227,30 @@ def get_genie_model() -> str:
     return (os.getenv("GENIE_MODEL") or DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
 
+def get_genie_fallback_model() -> str:
+    return (
+        os.getenv("GENIE_FALLBACK_MODEL") or DEFAULT_FALLBACK_MODEL
+    ).strip() or DEFAULT_FALLBACK_MODEL
+
+
+def get_genie_model_chain() -> list[str]:
+    """Return ordered fallback chain (deduped) from env or defaults."""
+    explicit = os.getenv("GENIE_MODEL_CHAIN")
+    if explicit and explicit.strip():
+        items = [m.strip() for m in explicit.split(",") if m.strip()]
+    else:
+        items = [
+            get_genie_model(),
+            get_genie_fallback_model(),
+            DEFAULT_TERTIARY_MODEL,
+        ]
+    chain: list[str] = []
+    for m in items:
+        if m not in chain:
+            chain.append(m)
+    return chain or list(DEFAULT_MODEL_CHAIN)
+
+
 def get_mcp_url() -> str:
     override = os.getenv("GENIE_MCP_URL")
     if override and override.strip():
@@ -220,6 +262,24 @@ def get_mcp_url() -> str:
 # Injectable hooks for tests (never used to bypass safety gates).
 _llm_provider: LLMCallable | None = None
 _mcp_url_provider: Callable[[], str] = get_mcp_url
+_gemini_transport: httpx2.AsyncBaseTransport | None = None
+_sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep
+_monotonic_fn: Callable[[], float] = time.monotonic
+
+# Per-model circuit breaker: model_name -> monotonic timestamp when cooldown ends.
+_model_cooldown_until: dict[str, float] = {}
+
+
+def is_model_in_cooldown(model: str) -> bool:
+    return _model_cooldown_until.get(model, 0.0) > _monotonic_fn()
+
+
+def mark_model_cooldown(model: str, seconds: float = MODEL_COOLDOWN_SECONDS) -> None:
+    _model_cooldown_until[model] = _monotonic_fn() + seconds
+
+
+def reset_model_cooldowns() -> None:
+    _model_cooldown_until.clear()
 
 
 def ensure_genie_tables() -> None:
@@ -320,63 +380,153 @@ def _mcp_schema_to_gemini(schema: dict[str, Any] | None) -> dict[str, Any]:
     return result
 
 
+async def _call_single_gemini_model(
+    api_key: str,
+    model: str,
+    base_payload: dict[str, Any],
+    *,
+    deadline: float,
+) -> LLMResponse:
+    """Call one Gemini model with per-call 20s timeout, turn deadline, and 2 429/503 retries."""
+    url = f"{GEMINI_API_BASE}/{model}:generateContent"
+    payload = dict(base_payload)
+    thinking_level = MODEL_THINKING_LEVELS.get(model)
+    if thinking_level:
+        gen_cfg = dict(payload.get("generationConfig") or {})
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
+        payload["generationConfig"] = gen_cfg
+
+    last_reason = f"HTTP error on {model}"
+    saw_503_or_timeout = False
+
+    for attempt in range(MAX_LLM_RETRIES + 1):
+        remaining = deadline - _monotonic_fn()
+        if remaining <= 0:
+            raise RuntimeError("Turn time budget exceeded.")
+        call_timeout = min(LLM_CALL_TIMEOUT_SECONDS, remaining)
+        client_kwargs: dict[str, Any] = {"timeout": call_timeout}
+        if _gemini_transport is not None:
+            client_kwargs["transport"] = _gemini_transport
+
+        try:
+            async with httpx2.AsyncClient(**client_kwargs) as client:
+                resp = await client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=payload,
+                )
+        except httpx2.TimeoutException:
+            saw_503_or_timeout = True
+            mark_model_cooldown(model)
+            logger.warning(
+                "genie_llm_timeout model=%s attempt=%d cooldown=%.0fs",
+                model,
+                attempt + 1,
+                MODEL_COOLDOWN_SECONDS,
+            )
+            raise RuntimeError(f"Model {model} timed out after {call_timeout:.1f}s.") from None
+        except httpx2.HTTPError:
+            logger.warning("genie_llm_network_error model=%s attempt=%d", model, attempt + 1)
+            raise RuntimeError(f"Network error calling model {model}.") from None
+
+        if resp.status_code == 200:
+            _model_cooldown_until.pop(model, None)
+            data = resp.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                raise RuntimeError(f"Model {model} returned no candidates.")
+            parts = candidates[0].get("content", {}).get("parts") or []
+            usage = data.get("usageMetadata") or {}
+            return LLMResponse(
+                parts=parts,
+                prompt_tokens=int(usage.get("promptTokenCount") or 0),
+                output_tokens=int(usage.get("candidatesTokenCount") or 0),
+                total_tokens=int(usage.get("totalTokenCount") or 0),
+                model=model,
+            )
+
+        last_reason = f"HTTP {resp.status_code} on {model}"
+        if resp.status_code == 503:
+            saw_503_or_timeout = True
+        logger.warning(
+            "genie_llm_status model=%s status=%d attempt=%d",
+            model,
+            resp.status_code,
+            attempt + 1,
+        )
+        if resp.status_code in (429, 503) and attempt < MAX_LLM_RETRIES:
+            backoff = RETRY_BACKOFF_SECONDS[min(attempt, len(RETRY_BACKOFF_SECONDS) - 1)]
+            remaining_after = deadline - _monotonic_fn()
+            if remaining_after <= 0:
+                if saw_503_or_timeout:
+                    mark_model_cooldown(model)
+                raise RuntimeError("Turn time budget exceeded.")
+            await _sleep_fn(min(backoff, remaining_after))
+            continue
+        break
+
+    if saw_503_or_timeout:
+        mark_model_cooldown(model)
+        logger.warning("genie_llm_cooldown model=%s seconds=%.0f", model, MODEL_COOLDOWN_SECONDS)
+    raise RuntimeError(last_reason)
+
+
 async def _call_gemini_api(
     system_prompt: str,
     contents: list[dict[str, Any]],
     tool_declarations: list[dict[str, Any]],
+    *,
+    deadline: float | None = None,
 ) -> LLMResponse:
+    """Call fallback chain with 45s turn cap, 20s call cap, 2 retries on 429/503, 60s breaker.
+
+    Retries and fallbacks happen strictly around the model HTTP call — MCP tool
+    calls and orders are never repeated.
+    """
     load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not set in the environment.")
+        raise RuntimeError(FRIENDLY_LLM_ERROR)
 
-    model = get_genie_model()
-    url = f"{GEMINI_API_BASE}/{model}:generateContent"
-    payload: dict[str, Any] = {
+    turn_deadline = deadline if deadline is not None else (_monotonic_fn() + TURN_TIMEOUT_SECONDS)
+    chain = get_genie_model_chain()
+
+    base_payload: dict[str, Any] = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
     }
     if tool_declarations:
-        payload["tools"] = [{"functionDeclarations": tool_declarations}]
+        base_payload["tools"] = [{"functionDeclarations": tool_declarations}]
 
-    last_status = None
-    last_message = "Gemini API request failed."
-    async with httpx2.AsyncClient(timeout=60.0) as client:
-        for attempt in range(MAX_LLM_RETRIES + 1):
-            resp = await client.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                candidates = data.get("candidates") or []
-                if not candidates:
-                    raise RuntimeError("Gemini returned no candidates.")
-                parts = candidates[0].get("content", {}).get("parts") or []
-                usage = data.get("usageMetadata") or {}
-                return LLMResponse(
-                    parts=parts,
-                    prompt_tokens=int(usage.get("promptTokenCount") or 0),
-                    output_tokens=int(usage.get("candidatesTokenCount") or 0),
-                    total_tokens=int(usage.get("totalTokenCount") or 0),
-                    model=model,
-                )
-            last_status = resp.status_code
-            try:
-                err_msg = resp.json().get("error", {}).get("message", "")
-            except Exception:
-                err_msg = ""
-            if err_msg:
-                last_message = f"Gemini HTTP {resp.status_code}: {err_msg}"
-            else:
-                last_message = f"Gemini HTTP {resp.status_code}"
-            if resp.status_code in (429, 503) and attempt < MAX_LLM_RETRIES:
-                await asyncio.sleep(1.5 * (attempt + 1))
-                continue
+    for idx, model in enumerate(chain):
+        if _monotonic_fn() >= turn_deadline:
+            logger.warning("genie_turn_deadline_exceeded")
             break
+        if is_model_in_cooldown(model):
+            logger.info("genie_llm_skip_cooldown model=%s", model)
+            continue
+        try:
+            res = await _call_single_gemini_model(
+                api_key, model, base_payload, deadline=turn_deadline
+            )
+            if idx > 0:
+                logger.info(
+                    "genie_llm_fallback_succeeded primary=%s answered_by=%s",
+                    chain[0],
+                    model,
+                )
+            return res
+        except RuntimeError as exc:
+            if idx < len(chain) - 1:
+                logger.warning(
+                    "genie_llm_falling_back failed=%s next=%s reason=%s",
+                    model,
+                    chain[idx + 1],
+                    str(exc),
+                )
+                continue
 
-    raise RuntimeError(last_message if last_status else "Gemini API unavailable.")
+    raise RuntimeError(FRIENDLY_LLM_ERROR)
 
 
 def _parse_mcp_result(result: Any) -> tuple[dict[str, Any] | list[Any] | str, bool]:
@@ -769,6 +919,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
 
         async def event_generator() -> AsyncIterator[dict[str, str]]:
             start_time = time.perf_counter()
+            turn_deadline = _monotonic_fn() + TURN_TIMEOUT_SECONDS
             tool_calls_count = 0
             prompt_tokens = 0
             output_tokens = 0
@@ -1016,9 +1167,19 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                 latest_preview_prompt: str | None = None
 
                                 for _round in range(MAX_TOOL_ROUNDS):
-                                    llm_res = await llm_fn(
-                                        system_prompt, contents, tool_declarations
-                                    )
+                                    if _monotonic_fn() >= turn_deadline:
+                                        raise RuntimeError(FRIENDLY_LLM_ERROR)
+                                    if _llm_provider is not None:
+                                        llm_res = await llm_fn(
+                                            system_prompt, contents, tool_declarations
+                                        )
+                                    else:
+                                        llm_res = await _call_gemini_api(
+                                            system_prompt,
+                                            contents,
+                                            tool_declarations,
+                                            deadline=turn_deadline,
+                                        )
                                     prompt_tokens += llm_res.prompt_tokens
                                     output_tokens += llm_res.output_tokens
                                     total_tokens += llm_res.total_tokens
@@ -1194,8 +1355,18 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                 if not latest_err and isinstance(latest_cart, dict):
                                     yield _sse_event("cart", latest_cart)
 
-            except Exception as exc:
-                err_msg = str(exc) if isinstance(exc, RuntimeError) else "Unable to complete request."
+            except BaseException as exc:
+                # anyio TaskGroups (used by streamable_http_client) wrap errors in ExceptionGroup.
+                inner: BaseException = exc
+                while isinstance(inner, BaseExceptionGroup) and len(inner.exceptions) == 1:
+                    inner = inner.exceptions[0]
+                if not isinstance(inner, Exception):
+                    raise
+                err_msg = (
+                    str(inner)
+                    if isinstance(inner, RuntimeError)
+                    else "Unable to complete request."
+                )
                 # Never emit secrets or tracebacks.
                 logger.warning(
                     "genie_error conv_id=%s err=%s",

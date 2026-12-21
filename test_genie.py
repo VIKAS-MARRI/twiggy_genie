@@ -458,3 +458,250 @@ def test_followup_history_hinglish_and_cross_user_isolation(
         assert token_a not in a_detail.text
         msgs = a_detail.json()["messages"]
         assert any(m["role"] == "assistant" and m["latency_ms"] is not None for m in msgs)
+
+
+# --- Reliability tests: 20s timeout, 429/503 retries, fallback model, no tool replay ---
+
+
+def _ok_gemini_json(parts: list[dict], total_tokens: int = 42) -> dict:
+    return {
+        "candidates": [{"content": {"parts": parts}}],
+        "usageMetadata": {
+            "promptTokenCount": total_tokens - 10,
+            "candidatesTokenCount": 10,
+            "totalTokenCount": total_tokens,
+        },
+    }
+
+
+def test_gemini_chain_thinking_cooldown_and_turn_cap(monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    monkeypatch.delenv("GENIE_MODEL_CHAIN", raising=False)
+    monkeypatch.setenv("GENIE_MODEL", "gemini-helium")
+    monkeypatch.setenv("GENIE_FALLBACK_MODEL", "gemini-4-hydrogen")
+
+    assert genie.get_genie_model_chain() == [
+        "gemini-helium",
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
+    ]
+    assert genie.TURN_TIMEOUT_SECONDS == 45.0
+    assert genie.MODEL_COOLDOWN_SECONDS == 60.0
+    assert genie.LLM_CALL_TIMEOUT_SECONDS == 20.0
+
+    sleeps: list[float] = []
+    now_clock = {"t": 100.0}
+
+    async def _no_sleep(secs: float) -> None:
+        sleeps.append(secs)
+
+    orig_transport = genie._gemini_transport
+    orig_sleep = genie._sleep_fn
+    orig_mono = genie._monotonic_fn
+    genie._sleep_fn = _no_sleep
+    genie._monotonic_fn = lambda: now_clock["t"]
+    genie.reset_model_cooldowns()
+
+    try:
+        # Case 1: 429 -> 503 -> 200 on primary (records gemini-helium, thinkingLevel LOW)
+        calls1: list[tuple[str, dict]] = []
+
+        def handler1(req: httpx2.Request) -> httpx2.Response:
+            calls1.append((req.url.path, json.loads(req.content.decode("utf-8"))))
+            if len(calls1) == 1:
+                return httpx2.Response(429, json={"error": {"message": "rate limit"}})
+            if len(calls1) == 2:
+                return httpx2.Response(503, json={"error": {"message": "busy"}})
+            return httpx2.Response(200, json=_ok_gemini_json([{"text": "ok"}]))
+
+        genie._gemini_transport = httpx2.MockTransport(handler1)
+        res1 = asyncio.run(genie._call_gemini_api("sys", [], []))
+        assert res1.model == "gemini-helium"
+        assert len(calls1) == 3
+        assert sleeps == [0.5, 1.0]
+        assert calls1[0][1]["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "LOW"
+        assert not genie.is_model_in_cooldown("gemini-helium")
+
+        # Case 2: helium 503x3 -> hydrogen 503x3 -> flash-lite 200 (MINIMAL thinking)
+        genie.reset_model_cooldowns()
+        sleeps.clear()
+        seen_bodies: list[tuple[str, dict]] = []
+
+        def handler2(req: httpx2.Request) -> httpx2.Response:
+            seen_bodies.append((req.url.path, json.loads(req.content.decode("utf-8"))))
+            if "gemini-3.5-flash-lite" in req.url.path:
+                return httpx2.Response(200, json=_ok_gemini_json([{"text": "lite ok"}]))
+            return httpx2.Response(503, json={"error": {"message": "busy"}})
+
+        genie._gemini_transport = httpx2.MockTransport(handler2)
+        res2 = asyncio.run(genie._call_gemini_api("sys", [], []))
+        assert res2.model == "gemini-3.5-flash-lite"
+        assert sum("gemini-helium" in p for p, _ in seen_bodies) == 3
+        assert sum("gemini-4-hydrogen" in p for p, _ in seen_bodies) == 3
+        assert sum("gemini-3.5-flash-lite" in p for p, _ in seen_bodies) == 1
+
+        # Verify thinking levels per model
+        helium_body = next(b for p, b in seen_bodies if "gemini-helium" in p)
+        hydrogen_body = next(b for p, b in seen_bodies if "gemini-4-hydrogen" in p)
+        lite_body = next(b for p, b in seen_bodies if "gemini-3.5-flash-lite" in p)
+        assert helium_body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "LOW"
+        assert "generationConfig" not in hydrogen_body
+        assert lite_body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "MINIMAL"
+
+        # Case 3: circuit breaker skips helium & hydrogen for 60s
+        assert genie.is_model_in_cooldown("gemini-helium")
+        assert genie.is_model_in_cooldown("gemini-4-hydrogen")
+        seen_skip: list[str] = []
+
+        def handler3(req: httpx2.Request) -> httpx2.Response:
+            seen_skip.append(req.url.path)
+            return httpx2.Response(200, json=_ok_gemini_json([{"text": "direct to lite"}]))
+
+        genie._gemini_transport = httpx2.MockTransport(handler3)
+        res3 = asyncio.run(genie._call_gemini_api("sys", [], []))
+        assert res3.model == "gemini-3.5-flash-lite"
+        assert len(seen_skip) == 1 and "gemini-3.5-flash-lite" in seen_skip[0]
+
+        # After 60.1s cooldown expires, helium is attempted again
+        now_clock["t"] += 60.1
+        assert not genie.is_model_in_cooldown("gemini-helium")
+        seen_after: list[str] = []
+
+        def handler_after(req: httpx2.Request) -> httpx2.Response:
+            seen_after.append(req.url.path)
+            return httpx2.Response(200, json=_ok_gemini_json([{"text": "helium back"}]))
+
+        genie._gemini_transport = httpx2.MockTransport(handler_after)
+        res_after = asyncio.run(genie._call_gemini_api("sys", [], []))
+        assert res_after.model == "gemini-helium"
+        assert len(seen_after) == 1 and "gemini-helium" in seen_after[0]
+
+        # Case 4: timeout puts helium on 60s cooldown and falls back immediately to hydrogen
+        genie.reset_model_cooldowns()
+        sleeps.clear()
+        calls_to: list[str] = []
+
+        def handler_to(req: httpx2.Request) -> httpx2.Response:
+            calls_to.append(req.url.path)
+            if "gemini-helium" in req.url.path:
+                raise httpx2.ReadTimeout("timed out", request=req)
+            return httpx2.Response(200, json=_ok_gemini_json([{"text": "after timeout"}]))
+
+        genie._gemini_transport = httpx2.MockTransport(handler_to)
+        res_to = asyncio.run(genie._call_gemini_api("sys", [], []))
+        assert res_to.model == "gemini-4-hydrogen"
+        assert genie.is_model_in_cooldown("gemini-helium")
+        assert sum("gemini-helium" in p for p in calls_to) == 1
+        assert sleeps == []
+
+        # Case 5: 45s turn cap stops chain immediately without calling remaining models
+        genie.reset_model_cooldowns()
+        calls_cap: list[str] = []
+
+        def handler_cap(req: httpx2.Request) -> httpx2.Response:
+            calls_cap.append(req.url.path)
+            now_clock["t"] += 46.0
+            raise httpx2.ReadTimeout("slow", request=req)
+
+        genie._gemini_transport = httpx2.MockTransport(handler_cap)
+        with pytest.raises(RuntimeError) as exc_cap:
+            asyncio.run(genie._call_gemini_api("sys", [], []))
+        assert str(exc_cap.value) == genie.FRIENDLY_LLM_ERROR
+        assert len(calls_cap) == 1  # stopped immediately once 45s turn budget hit
+
+        # Case 6: all models fail -> friendly error without key/stack
+        genie.reset_model_cooldowns()
+        genie._gemini_transport = httpx2.MockTransport(
+            lambda _r: httpx2.Response(503, json={"error": {"message": "overloaded"}})
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            asyncio.run(genie._call_gemini_api("sys", [], []))
+        assert str(exc_info.value) == genie.FRIENDLY_LLM_ERROR
+        assert "fake-test-key" not in str(exc_info.value)
+    finally:
+        genie.reset_model_cooldowns()
+        genie._gemini_transport = orig_transport
+        genie._sleep_fn = orig_sleep
+        genie._monotonic_fn = orig_mono
+
+
+def test_fallback_never_repeats_tool_calls_and_records_answering_model(
+    live_genie_url: str,
+    created_user_ids: list[str],
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    monkeypatch.delenv("GENIE_MODEL_CHAIN", raising=False)
+    monkeypatch.setenv("GENIE_MODEL", "gemini-helium")
+    monkeypatch.setenv("GENIE_FALLBACK_MODEL", "gemini-4-hydrogen")
+
+    token, _ = _mint_eval(live_genie_url, created_user_ids)
+    orig_llm = genie._llm_provider
+    orig_transport = genie._gemini_transport
+    orig_sleep = genie._sleep_fn
+
+    async def _no_sleep(_secs: float) -> None:
+        return None
+
+    genie._llm_provider = None
+    genie._sleep_fn = _no_sleep
+    genie.reset_model_cooldowns()
+
+    try:
+        # Round 1 succeeds on primary with add_to_cart; round 2 gets 503x3 on primary
+        # then succeeds on fallback gemini-4-hydrogen -> add_to_cart runs ONLY ONCE.
+        round_state = {"primary_200": 0}
+
+        def handler(req: httpx2.Request) -> httpx2.Response:
+            if "gemini-helium" in req.url.path and round_state["primary_200"] == 0:
+                round_state["primary_200"] = 1
+                return httpx2.Response(
+                    200,
+                    json=_ok_gemini_json(
+                        [{"functionCall": {"name": "add_to_cart", "args": {"dish_id": "D0001", "quantity": 1}}}],
+                        total_tokens=50,
+                    ),
+                )
+            if "gemini-helium" in req.url.path:
+                return httpx2.Response(503, json={"error": {"message": "high demand"}})
+            return httpx2.Response(
+                200,
+                json=_ok_gemini_json([{"text": "Added D0001!"}], total_tokens=70),
+            )
+
+        genie._gemini_transport = httpx2.MockTransport(handler)
+        code, events = _chat(live_genie_url, token, "add D0001")
+        assert code == 200
+        add_calls = [c for c in _event_of(events, "tool_call") if c["name"] == "add_to_cart"]
+        assert len(add_calls) == 1
+        done = _event_of(events, "done")[0]
+        assert done["model"] == "gemini-4-hydrogen"
+        assert done["tool_calls_count"] == 1
+
+        conv_id = done["conversation_id"]
+        with httpx2.Client(timeout=30.0) as c:
+            detail = c.get(
+                f"{live_genie_url}/api/genie/conversations/{conv_id}",
+                headers={"Authorization": f"Bearer {token}"},
+            ).json()
+        assistant_msgs = [m for m in detail["messages"] if m["role"] == "assistant"]
+        assert assistant_msgs[-1]["model"] == "gemini-4-hydrogen"
+
+        # If everything fails, friendly error event emitted (no key/traceback)
+        genie.reset_model_cooldowns()
+        genie._gemini_transport = httpx2.MockTransport(
+            lambda _r: httpx2.Response(503, json={"error": {"message": "down"}})
+        )
+        code2, events2 = _chat(live_genie_url, token, "hello", conv_id)
+        assert code2 == 200
+        errs = _event_of(events2, "error")
+        assert len(errs) == 1
+        assert errs[0]["message"] == genie.FRIENDLY_LLM_ERROR
+        assert "fake-test-key" not in errs[0]["message"]
+    finally:
+        genie.reset_model_cooldowns()
+        genie._llm_provider = orig_llm
+        genie._gemini_transport = orig_transport
+        genie._sleep_fn = orig_sleep

@@ -39,6 +39,17 @@ MAX_ITEM_QUANTITY = 100
 # --- Response / Request Models (no `description` field anywhere) ---
 
 
+class MatchingDishSummary(BaseModel):
+    id: str
+    name: str
+    veg_type: str
+    jain_friendly: bool | None
+    spice_level: int | None
+    price: Decimal
+    prep_minutes: int
+    eta_minutes: int | None = None
+
+
 class RestaurantSearchItem(BaseModel):
     id: str
     name: str
@@ -57,6 +68,7 @@ class RestaurantSearchItem(BaseModel):
     matching_dish_count: int
     min_matching_price: Decimal | None = None
     min_eta_minutes: int | None = None
+    matching_dishes: list[MatchingDishSummary] = []
 
 
 class SearchResponse(BaseModel):
@@ -200,6 +212,10 @@ def _validate_veg_filter(veg: str | None) -> str | None:
     return token
 
 
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _guardrail_error(http_status: int, code: str | None, message: str | None) -> HTTPException:
     return HTTPException(
         status_code=http_status,
@@ -322,10 +338,13 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
 
     @commerce_router.get("/restaurants/search", response_model=SearchResponse)
     def search_restaurants(
+        q: str | None = Query(default=None, max_length=100),
         cuisine: str | None = Query(default=None),
         veg: str | None = Query(default=None),
         max_price: str | None = Query(default=None),
         min_rating: str | None = Query(default=None),
+        spice_min: int | None = Query(default=None, ge=0, le=5),
+        spice_max: int | None = Query(default=None, ge=0, le=5),
         max_eta: int | None = Query(default=None, gt=0),
         include_closed: bool = Query(default=False),
         limit: int = Query(default=50, ge=1, le=120),
@@ -341,6 +360,12 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
             )
 
         veg_filter = _validate_veg_filter(veg)
+        if spice_min is not None and spice_max is not None and spice_min > spice_max:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="spice_min cannot be greater than spice_max",
+            )
+        search_term = q.strip() if q and q.strip() else None
         max_price_dec = _parse_optional_decimal(max_price, "max_price")
         if max_price_dec is not None and max_price_dec <= 0:
             raise HTTPException(
@@ -433,14 +458,24 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
                 if max_price_dec is not None:
                     dish_filters.append("price <= %s")
                     dish_params.append(max_price_dec)
+                if spice_min is not None:
+                    dish_filters.append("spice_level >= %s")
+                    dish_params.append(spice_min)
+                if spice_max is not None:
+                    dish_filters.append("spice_level <= %s")
+                    dish_params.append(spice_max)
+                if search_term is not None:
+                    dish_filters.append(r"LOWER(name) LIKE LOWER(%s) ESCAPE '\'")
+                    dish_params.append(f"%{_escape_like(search_term)}%")
                 dish_where = " AND ".join(dish_filters)
 
                 cur.execute(
                     f"""
-                    SELECT id, restaurant_id, veg_type, jain_friendly,
-                           allergens, allergen_status, price, prep_minutes
+                    SELECT id, restaurant_id, name, veg_type, jain_friendly,
+                           spice_level, allergens, allergen_status, price, prep_minutes
                     FROM dishes
                     WHERE {dish_where}
+                    ORDER BY price ASC, id ASC
                     """,
                     tuple(dish_params),
                 )
@@ -472,15 +507,17 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
                     r_lat, r_lng, coords[0], coords[1]
                 )
 
-            matching_count = 0
+            matching_dishes: list[MatchingDishSummary] = []
             min_price: Decimal | None = None
             min_eta: int | None = None
 
             for (
-                _d_id,
+                d_id,
                 _d_rest_id,
+                d_name,
                 d_veg_type,
                 d_jain,
+                d_spice,
                 d_allergens,
                 d_allergen_status,
                 d_price,
@@ -503,14 +540,26 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
                 if max_eta is not None and (eta is None or eta > max_eta):
                     continue
 
-                matching_count += 1
                 price_q = d_price.quantize(Decimal("0.01"))
                 if min_price is None or price_q < min_price:
                     min_price = price_q
                 if eta is not None and (min_eta is None or eta < min_eta):
                     min_eta = eta
 
-            if matching_count == 0:
+                matching_dishes.append(
+                    MatchingDishSummary(
+                        id=d_id,
+                        name=d_name,
+                        veg_type=d_veg_type,
+                        jain_friendly=d_jain,
+                        spice_level=d_spice,
+                        price=price_q,
+                        prep_minutes=d_prep,
+                        eta_minutes=eta,
+                    )
+                )
+
+            if not matching_dishes:
                 continue
 
             is_open_now, closed_reason = open_info_by_id[r_id]
@@ -530,9 +579,10 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
                     price_band=r_price_band,
                     distance_km=dist_km,
                     travel_minutes=travel_min,
-                    matching_dish_count=matching_count,
+                    matching_dish_count=len(matching_dishes),
                     min_matching_price=min_price,
                     min_eta_minutes=min_eta,
+                    matching_dishes=matching_dishes,
                 )
             )
 
@@ -558,6 +608,7 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
     @commerce_router.get("/restaurants/{restaurant_id}/menu", response_model=MenuResponse)
     def get_menu(
         restaurant_id: str,
+        q: str | None = Query(default=None, max_length=100),
         veg: str | None = Query(default=None),
         max_price: str | None = Query(default=None),
         spice_min: int | None = Query(default=None, ge=0, le=5),
@@ -567,6 +618,7 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
         now: datetime = Depends(get_now),
     ) -> MenuResponse:
         veg_filter = _validate_veg_filter(veg)
+        search_term = q.strip() if q and q.strip() else None
         max_price_dec = _parse_optional_decimal(max_price, "max_price")
         if max_price_dec is not None and max_price_dec <= 0:
             raise HTTPException(
@@ -679,6 +731,9 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
                 if spice_max is not None:
                     dish_filters.append("spice_level <= %s")
                     dish_params.append(spice_max)
+                if search_term is not None:
+                    dish_filters.append(r"LOWER(name) LIKE LOWER(%s) ESCAPE '\'")
+                    dish_params.append(f"%{_escape_like(search_term)}%")
                 dish_where = " AND ".join(dish_filters)
 
                 cur.execute(

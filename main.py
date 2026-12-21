@@ -45,6 +45,7 @@ from auth import (
 )
 from commerce import register_routes
 from db import close_pool, get_connection
+from orders import register_order_routes
 
 
 @asynccontextmanager
@@ -509,3 +510,4 @@ def create_eval_token(payload: EvalTokenRequest) -> EvalTokenResponse:
 
 
 app.include_router(register_routes(get_current_user))
+app.include_router(register_order_routes(get_current_user))

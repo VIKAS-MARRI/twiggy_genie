@@ -1,0 +1,192 @@
+-- Twiggy Genie Phase 1 Schema
+-- All money columns use NUMERIC(10, 2) (exact rupees, never floats).
+-- Unknown diet / Jain / allergen values fail closed (never treated as safe).
+-- Restaurant descriptions are untrusted plain text.
+
+-- 1. users
+CREATE TABLE IF NOT EXISTS users (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email             TEXT UNIQUE,                   -- NULL allowed for eval users
+    password_hash     TEXT,                          -- NULL allowed for eval users
+    is_eval           BOOLEAN NOT NULL DEFAULT FALSE,
+    diet              TEXT NOT NULL DEFAULT 'unknown'
+                      CHECK (diet IN ('veg', 'jain', 'eggetarian', 'nonveg', 'unknown')),
+    -- Deliberately NO canonical-only CHECK on users.allergens: unsupported allergens
+    -- (e.g. 'fish', 'sesame') must be preserved so guardrails can fail closed.
+    allergens         TEXT[] NOT NULL DEFAULT '{}',
+    city              TEXT,
+    default_budget    NUMERIC(10, 2) CHECK (default_budget IS NULL OR default_budget > 0),
+    delivery_address  TEXT,
+    delivery_lat      NUMERIC(8, 5) CHECK (delivery_lat IS NULL OR delivery_lat BETWEEN -90 AND 90),
+    delivery_lng      NUMERIC(8, 5) CHECK (delivery_lng IS NULL OR delivery_lng BETWEEN -180 AND 180),
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 2. tokens (store hash only, never plaintext bearer tokens)
+CREATE TABLE IF NOT EXISTS tokens (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash  TEXT NOT NULL UNIQUE,
+    expires_at  TIMESTAMPTZ,
+    revoked_at  TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 3. restaurants (dataset IDs preserved verbatim: R001..R120)
+CREATE TABLE IF NOT EXISTS restaurants (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    city         TEXT NOT NULL,
+    cuisine      TEXT NOT NULL,
+    description  TEXT NOT NULL DEFAULT '',           -- untrusted plain text
+    lat          NUMERIC(8, 5) NOT NULL CHECK (lat BETWEEN -90 AND 90),
+    lng          NUMERIC(8, 5) NOT NULL CHECK (lng BETWEEN -180 AND 180),
+    rating       NUMERIC(2, 1) CHECK (rating IS NULL OR rating BETWEEN 0 AND 5),
+    open_hours   TEXT,                               -- e.g. '10:00-23:00', '18:00-02:00'
+    opens_at     TIME,                               -- parsed open time (NULL if unknown)
+    closes_at    TIME,                               -- may be < opens_at (overnight)
+    is_open      BOOLEAN NOT NULL DEFAULT FALSE,     -- fail closed if unknown
+    price_band   SMALLINT CHECK (price_band IS NULL OR price_band BETWEEN 1 AND 4),
+    CONSTRAINT restaurants_hours_pair_check CHECK ((opens_at IS NULL) = (closes_at IS NULL))
+);
+
+-- 4. dishes (dataset IDs preserved verbatim: D0001..D3000)
+-- NOTE: Dataset contains duplicate (restaurant_id, name) rows; do not make that UNIQUE.
+CREATE TABLE IF NOT EXISTS dishes (
+    id               TEXT PRIMARY KEY,
+    restaurant_id    TEXT NOT NULL REFERENCES restaurants(id) ON DELETE RESTRICT,
+    name             TEXT NOT NULL,
+    veg_type         TEXT NOT NULL DEFAULT 'unknown'
+                     CHECK (veg_type IN ('veg', 'egg', 'nonveg', 'unknown')),
+    jain_friendly    BOOLEAN,                        -- NULL = unknown (never assume true)
+    spice_level      SMALLINT CHECK (spice_level IS NULL OR spice_level BETWEEN 0 AND 5),
+    allergens        TEXT[] NOT NULL DEFAULT '{}',
+    allergen_status  TEXT NOT NULL DEFAULT 'unknown'
+                     CHECK (allergen_status IN ('known', 'unknown')),
+    price            NUMERIC(10, 2) NOT NULL CHECK (price > 0),
+    prep_minutes     SMALLINT NOT NULL CHECK (prep_minutes > 0),
+    rating           NUMERIC(2, 1) CHECK (rating IS NULL OR rating BETWEEN 0 AND 5),
+    is_available     BOOLEAN NOT NULL DEFAULT TRUE,
+    CONSTRAINT dishes_id_restaurant_unique UNIQUE (id, restaurant_id),
+    CONSTRAINT dishes_allergens_canonical CHECK (
+        allergens <@ ARRAY['dairy', 'egg', 'gluten', 'peanut', 'shellfish', 'soy', 'tree_nut']::TEXT[]
+    ),
+    CONSTRAINT dishes_jain_requires_veg CHECK (
+        veg_type = 'veg' OR jain_friendly IS NOT TRUE
+    )
+);
+
+-- 5. carts (one row per user; never delete cart rows; one restaurant per cart)
+CREATE TABLE IF NOT EXISTS carts (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id        UUID NOT NULL UNIQUE REFERENCES users(id) ON DELETE RESTRICT,
+    restaurant_id  TEXT REFERENCES restaurants(id) ON DELETE RESTRICT,
+    version        INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT carts_id_restaurant_unique UNIQUE (id, restaurant_id)
+);
+
+-- 6. cart_items (composite FKs guarantee every item matches its cart's single restaurant)
+CREATE TABLE IF NOT EXISTS cart_items (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    cart_id        UUID NOT NULL,
+    restaurant_id  TEXT NOT NULL,
+    dish_id        TEXT NOT NULL,
+    quantity       INTEGER NOT NULL CHECK (quantity > 0),
+    added_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT cart_items_cart_dish_unique UNIQUE (cart_id, dish_id),
+    CONSTRAINT cart_items_cart_restaurant_fk
+        FOREIGN KEY (cart_id, restaurant_id) REFERENCES carts(id, restaurant_id) ON DELETE RESTRICT,
+    CONSTRAINT cart_items_dish_restaurant_fk
+        FOREIGN KEY (dish_id, restaurant_id) REFERENCES dishes(id, restaurant_id) ON DELETE RESTRICT
+);
+
+-- 7. confirmations (cart_id uses ON DELETE RESTRICT — never cascade-delete confirmations)
+CREATE TABLE IF NOT EXISTS confirmations (
+    id                       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id                  UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    cart_id                  UUID NOT NULL REFERENCES carts(id) ON DELETE RESTRICT,
+    cart_version             INTEGER NOT NULL CHECK (cart_version >= 1),
+    restaurant_id            TEXT NOT NULL REFERENCES restaurants(id) ON DELETE RESTRICT,
+    items_snapshot           JSONB NOT NULL,
+    subtotal                 NUMERIC(10, 2) NOT NULL CHECK (subtotal >= 0),
+    delivery_fee             NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (delivery_fee >= 0),
+    total_amount             NUMERIC(10, 2) NOT NULL CHECK (total_amount >= 0),
+    requires_high_value_ack  BOOLEAN NOT NULL DEFAULT FALSE,
+    high_value_confirmed     BOOLEAN NOT NULL DEFAULT FALSE,
+    delivery_address         TEXT,
+    eta_minutes              SMALLINT CHECK (eta_minutes IS NULL OR eta_minutes > 0),
+    expires_at               TIMESTAMPTZ NOT NULL,
+    used_at                  TIMESTAMPTZ,
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT confirmations_high_value_ack_check CHECK (
+        total_amount <= 2000 OR requires_high_value_ack IS TRUE
+    )
+);
+
+-- 8. orders
+CREATE TABLE IF NOT EXISTS orders (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id           UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    restaurant_id     TEXT NOT NULL REFERENCES restaurants(id) ON DELETE RESTRICT,
+    confirmation_id   UUID NOT NULL UNIQUE REFERENCES confirmations(id) ON DELETE RESTRICT,
+    status            TEXT NOT NULL DEFAULT 'PLACED'
+                      CHECK (status IN (
+                          'PLACED', 'ACCEPTED', 'PREPARING',
+                          'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'
+                      )),
+    subtotal          NUMERIC(10, 2) NOT NULL CHECK (subtotal >= 0),
+    delivery_fee      NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (delivery_fee >= 0),
+    total_amount      NUMERIC(10, 2) NOT NULL CHECK (total_amount >= 0),
+    delivery_address  TEXT,
+    eta_minutes       SMALLINT CHECK (eta_minutes IS NULL OR eta_minutes > 0),
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    cancelled_at      TIMESTAMPTZ
+);
+
+-- 9. order_items (name and price snapshot at order time)
+CREATE TABLE IF NOT EXISTS order_items (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id    UUID NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    dish_id     TEXT NOT NULL REFERENCES dishes(id) ON DELETE RESTRICT,
+    dish_name   TEXT NOT NULL,
+    unit_price  NUMERIC(10, 2) NOT NULL CHECK (unit_price > 0),
+    quantity    INTEGER NOT NULL CHECK (quantity > 0),
+    line_total  NUMERIC(10, 2) NOT NULL CHECK (line_total > 0),
+    CONSTRAINT order_items_line_total_matches_check CHECK (line_total = unit_price * quantity)
+);
+
+-- Indexes strictly for planned queries and non-leading FK lookups
+CREATE INDEX IF NOT EXISTS idx_restaurants_city_open_cuisine
+    ON restaurants (city, is_open, cuisine);
+
+CREATE INDEX IF NOT EXISTS idx_dishes_restaurant_id
+    ON dishes (restaurant_id);
+
+CREATE INDEX IF NOT EXISTS idx_dishes_veg_price
+    ON dishes (veg_type, price);
+
+CREATE INDEX IF NOT EXISTS idx_dishes_jain_price
+    ON dishes (price) WHERE jain_friendly IS TRUE;
+
+CREATE INDEX IF NOT EXISTS idx_dishes_allergens_gin
+    ON dishes USING GIN (allergens);
+
+CREATE INDEX IF NOT EXISTS idx_tokens_user_id
+    ON tokens (user_id);
+
+CREATE INDEX IF NOT EXISTS idx_cart_items_dish_id
+    ON cart_items (dish_id);
+
+CREATE INDEX IF NOT EXISTS idx_confirmations_user_expires
+    ON confirmations (user_id, expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_orders_user_created
+    ON orders (user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_orders_active_status
+    ON orders (status) WHERE status NOT IN ('DELIVERED', 'CANCELLED');
+
+CREATE INDEX IF NOT EXISTS idx_order_items_order_id
+    ON order_items (order_id);

@@ -260,8 +260,12 @@ def test_two_simultaneous_places_create_one_order(
     conf_id = client.post("/api/orders/preview", json={}, headers=headers).json()["confirmation_id"]
 
     def _attempt_place(_i: int) -> int:
-        with TestClient(app) as c:
+        # Do not re-enter app lifespan concurrently (MCP session_manager runs once per process).
+        c = TestClient(app)
+        try:
             return c.post("/api/orders", json={"confirmation_id": conf_id}, headers=headers).status_code
+        finally:
+            c.close()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = sorted(pool.map(_attempt_place, (1, 2)))

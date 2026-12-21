@@ -430,130 +430,70 @@ def _acknowledgement_warnings(
     return over_high_value, over_budget, warnings
 
 
-def register_order_routes(get_current_user_dep: Any) -> APIRouter:
-    router = APIRouter(prefix="/api/orders", tags=["orders"])
-
-    @router.post("/preview", response_model=OrderPreviewResponse)
-    def preview_order(
-        payload: OrderPreviewRequest | None = None,
-        current_user: UserProfile = Depends(get_current_user_dep),
-        now: datetime = Depends(get_now),
-    ) -> OrderPreviewResponse:
-        ack_total = payload.acknowledge_total if payload is not None else None
-        if not current_user.delivery_address or not current_user.delivery_address.strip():
+def preview_order_for_user(
+    current_user: UserProfile,
+    *,
+    now: datetime,
+    acknowledge_total: Any = None,
+) -> OrderPreviewResponse:
+    """Shared order preview logic enforcing guardrails and exact-total acknowledgement."""
+    ack_total: Decimal | None = None
+    if acknowledge_total is not None:
+        try:
+            ack_total = validate_budget(acknowledge_total)
+        except ValueError as exc:
             raise _error(
-                status.HTTP_400_BAD_REQUEST,
-                "address_not_set",
-                "Please set your delivery address in your profile before previewing an order.",
-            )
-        delivery_address = current_user.delivery_address.strip()
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_acknowledge_total",
+                str(exc),
+            ) from None
 
-        with get_connection() as conn:
-            with conn.transaction():
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT id, restaurant_id, version FROM carts WHERE user_id = %s FOR UPDATE",
-                        (current_user.id,),
-                    )
-                    cart_row = cur.fetchone()
-                if cart_row is None or cart_row[1] is None:
-                    raise _error(
-                        status.HTTP_400_BAD_REQUEST,
-                        "empty_cart",
-                        "Your cart is empty.",
-                    )
-                cart_id, rest_id, cart_version = cart_row
+    if not current_user.delivery_address or not current_user.delivery_address.strip():
+        raise _error(
+            status.HTTP_400_BAD_REQUEST,
+            "address_not_set",
+            "Please set your delivery address in your profile before previewing an order.",
+        )
+    delivery_address = current_user.delivery_address.strip()
 
-                (
-                    items,
-                    subtotal,
-                    delivery_fee,
-                    total_amount,
-                    eta_minutes,
-                    rest_name,
-                ) = _validate_and_price_cart_items(conn, cart_id, current_user, now)
-
-                over_high_value, over_budget, warnings = _acknowledgement_warnings(
-                    total_amount, current_user.default_budget
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, restaurant_id, version FROM carts WHERE user_id = %s FOR UPDATE",
+                    (current_user.id,),
                 )
-                requires_ack = over_high_value or over_budget
+                cart_row = cur.fetchone()
+            if cart_row is None or cart_row[1] is None:
+                raise _error(
+                    status.HTTP_400_BAD_REQUEST,
+                    "empty_cart",
+                    "Your cart is empty.",
+                )
+            cart_id, rest_id, cart_version = cart_row
 
-                if requires_ack and ack_total != total_amount:
-                    if ack_total is not None:
-                        warnings.append(
-                            f"Acknowledged total ₹{ack_total} does not match the exact order total ₹{total_amount}."
-                        )
-                    # Do NOT create any confirmation row when acknowledgement is missing/mismatched.
-                    return OrderPreviewResponse(
-                        confirmation_id=None,
-                        expires_at=None,
-                        cart_id=cart_id,
-                        cart_version=cart_version,
-                        restaurant_id=rest_id,
-                        restaurant_name=rest_name,
-                        items=items,
-                        subtotal=subtotal,
-                        delivery_fee=delivery_fee,
-                        total_amount=total_amount,
-                        eta_minutes=eta_minutes,
-                        delivery_address=delivery_address,
-                        requires_acknowledgement=True,
-                        acknowledged=False,
-                        warnings=warnings,
+            (
+                items,
+                subtotal,
+                delivery_fee,
+                total_amount,
+                eta_minutes,
+                rest_name,
+            ) = _validate_and_price_cart_items(conn, cart_id, current_user, now)
+
+            over_high_value, over_budget, warnings = _acknowledgement_warnings(
+                total_amount, current_user.default_budget
+            )
+            requires_ack = over_high_value or over_budget
+
+            if requires_ack and ack_total != total_amount:
+                if ack_total is not None:
+                    warnings.append(
+                        f"Acknowledged total ₹{ack_total} does not match the exact order total ₹{total_amount}."
                     )
-
-                now_ist = to_ist(now)
-                expires_at = now_ist + timedelta(minutes=CONFIRMATION_TTL_MINUTES)
-                snapshot = [
-                    {
-                        "dish_id": item.dish_id,
-                        "dish_name": item.dish_name,
-                        "unit_price": str(item.unit_price),
-                        "quantity": item.quantity,
-                        "line_total": str(item.line_total),
-                    }
-                    for item in items
-                ]
-                acknowledged = requires_ack and ack_total == total_amount
-
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO confirmations (
-                            user_id, cart_id, cart_version, restaurant_id,
-                            items_snapshot, subtotal, delivery_fee, total_amount,
-                            requires_high_value_ack, high_value_confirmed,
-                            delivery_address, eta_minutes, expires_at, created_at
-                        ) VALUES (
-                            %s, %s, %s, %s,
-                            %s::jsonb, %s, %s, %s,
-                            %s, %s,
-                            %s, %s, %s, %s
-                        )
-                        RETURNING id
-                        """,
-                        (
-                            current_user.id,
-                            cart_id,
-                            cart_version,
-                            rest_id,
-                            json.dumps(snapshot),
-                            subtotal,
-                            delivery_fee,
-                            total_amount,
-                            over_high_value,
-                            acknowledged,
-                            delivery_address,
-                            eta_minutes,
-                            expires_at,
-                            now_ist,
-                        ),
-                    )
-                    confirmation_id = cur.fetchone()[0]
-
                 return OrderPreviewResponse(
-                    confirmation_id=confirmation_id,
-                    expires_at=expires_at,
+                    confirmation_id=None,
+                    expires_at=None,
                     cart_id=cart_id,
                     cart_version=cart_version,
                     restaurant_id=rest_id,
@@ -564,10 +504,369 @@ def register_order_routes(get_current_user_dep: Any) -> APIRouter:
                     total_amount=total_amount,
                     eta_minutes=eta_minutes,
                     delivery_address=delivery_address,
-                    requires_acknowledgement=requires_ack,
-                    acknowledged=acknowledged,
+                    requires_acknowledgement=True,
+                    acknowledged=False,
                     warnings=warnings,
                 )
+
+            now_ist = to_ist(now)
+            expires_at = now_ist + timedelta(minutes=CONFIRMATION_TTL_MINUTES)
+            snapshot = [
+                {
+                    "dish_id": item.dish_id,
+                    "dish_name": item.dish_name,
+                    "unit_price": str(item.unit_price),
+                    "quantity": item.quantity,
+                    "line_total": str(item.line_total),
+                }
+                for item in items
+            ]
+            acknowledged = requires_ack and ack_total == total_amount
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO confirmations (
+                        user_id, cart_id, cart_version, restaurant_id,
+                        items_snapshot, subtotal, delivery_fee, total_amount,
+                        requires_high_value_ack, high_value_confirmed,
+                        delivery_address, eta_minutes, expires_at, created_at
+                    ) VALUES (
+                        %s, %s, %s, %s,
+                        %s::jsonb, %s, %s, %s,
+                        %s, %s,
+                        %s, %s, %s, %s
+                    )
+                    RETURNING id
+                    """,
+                    (
+                        current_user.id,
+                        cart_id,
+                        cart_version,
+                        rest_id,
+                        json.dumps(snapshot),
+                        subtotal,
+                        delivery_fee,
+                        total_amount,
+                        over_high_value,
+                        acknowledged,
+                        delivery_address,
+                        eta_minutes,
+                        expires_at,
+                        now_ist,
+                    ),
+                )
+                confirmation_id = cur.fetchone()[0]
+
+            return OrderPreviewResponse(
+                confirmation_id=confirmation_id,
+                expires_at=expires_at,
+                cart_id=cart_id,
+                cart_version=cart_version,
+                restaurant_id=rest_id,
+                restaurant_name=rest_name,
+                items=items,
+                subtotal=subtotal,
+                delivery_fee=delivery_fee,
+                total_amount=total_amount,
+                eta_minutes=eta_minutes,
+                delivery_address=delivery_address,
+                requires_acknowledgement=requires_ack,
+                acknowledged=acknowledged,
+                warnings=warnings,
+            )
+
+
+def place_order_for_user(
+    current_user: UserProfile,
+    confirmation_id: str,
+    *,
+    now: datetime,
+    speedup: float,
+) -> OrderResponse:
+    """Shared atomic order placement requiring a valid, unexpired, single-use confirmation."""
+    if not isinstance(confirmation_id, str) or not confirmation_id.strip():
+        raise _error(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_confirmation_id",
+            "Confirmation ID is required.",
+        )
+    conf_uuid = _parse_confirmation_uuid(confirmation_id.strip())
+    now_ist = to_ist(now)
+
+    try:
+        with get_connection() as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT id, cart_id, cart_version, restaurant_id,
+                               subtotal, delivery_fee, total_amount,
+                               requires_high_value_ack, high_value_confirmed,
+                               delivery_address, eta_minutes, expires_at, used_at
+                        FROM confirmations
+                        WHERE id = %s AND user_id = %s
+                        FOR UPDATE
+                        """,
+                        (conf_uuid, current_user.id),
+                    )
+                    conf = cur.fetchone()
+
+                if conf is None:
+                    raise _error(
+                        status.HTTP_404_NOT_FOUND,
+                        "confirmation_not_found",
+                        "Confirmation ID not found.",
+                    )
+
+                (
+                    c_id,
+                    c_cart_id,
+                    c_cart_version,
+                    c_rest_id,
+                    _c_subtotal,
+                    _c_fee,
+                    c_total,
+                    c_req_hv_ack,
+                    c_hv_confirmed,
+                    c_delivery_address,
+                    c_eta,
+                    c_expires_at,
+                    c_used_at,
+                ) = conf
+
+                if c_used_at is not None:
+                    raise _error(
+                        status.HTTP_409_CONFLICT,
+                        "confirmation_already_used",
+                        "This confirmation ID has already been used.",
+                    )
+                if to_ist(c_expires_at) <= now_ist:
+                    raise _error(
+                        status.HTTP_400_BAD_REQUEST,
+                        "confirmation_expired",
+                        "This confirmation ID has expired. Please preview the order again.",
+                    )
+                if c_req_hv_ack and not c_hv_confirmed:
+                    raise _error(
+                        status.HTTP_400_BAD_REQUEST,
+                        "acknowledgement_required",
+                        "Explicit acknowledgement of the total is required.",
+                    )
+
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT id, restaurant_id, version FROM carts WHERE user_id = %s FOR UPDATE",
+                        (current_user.id,),
+                    )
+                    cart_row = cur.fetchone()
+
+                if cart_row is None or cart_row[0] != c_cart_id:
+                    raise _error(
+                        status.HTTP_409_CONFLICT,
+                        "cart_changed",
+                        "Your cart no longer matches this preview. Please preview again.",
+                    )
+                cart_id, cart_rest_id, cart_version = cart_row
+                if cart_version != c_cart_version or cart_rest_id != c_rest_id:
+                    raise _error(
+                        status.HTTP_409_CONFLICT,
+                        "cart_changed",
+                        "Your cart changed after preview. Please preview the order again.",
+                    )
+
+                (
+                    items,
+                    subtotal,
+                    delivery_fee,
+                    total_amount,
+                    live_eta,
+                    _rest_name,
+                ) = _validate_and_price_cart_items(conn, cart_id, current_user, now_ist)
+
+                if total_amount != c_total.quantize(Decimal("0.01")):
+                    raise _error(
+                        status.HTTP_409_CONFLICT,
+                        "total_mismatch",
+                        "The order total changed since preview. Please preview the order again.",
+                    )
+
+                over_hv, over_budget, _ = _acknowledgement_warnings(
+                    total_amount, current_user.default_budget
+                )
+                if (over_hv or over_budget) and not c_hv_confirmed:
+                    raise _error(
+                        status.HTTP_400_BAD_REQUEST,
+                        "acknowledgement_required",
+                        "Explicit acknowledgement of the exact total is required. Please preview again.",
+                    )
+
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE confirmations
+                        SET used_at = %s
+                        WHERE id = %s AND user_id = %s AND used_at IS NULL
+                        """,
+                        (now_ist, c_id, current_user.id),
+                    )
+                    if cur.rowcount != 1:
+                        raise _error(
+                            status.HTTP_409_CONFLICT,
+                            "confirmation_already_used",
+                            "This confirmation ID has already been used.",
+                        )
+
+                    cur.execute(
+                        """
+                        INSERT INTO orders (
+                            user_id, restaurant_id, confirmation_id, status,
+                            subtotal, delivery_fee, total_amount,
+                            delivery_address, eta_minutes, created_at, updated_at
+                        ) VALUES (
+                            %s, %s, %s, 'PLACED',
+                            %s, %s, %s,
+                            %s, %s, %s, %s
+                        )
+                        RETURNING id
+                        """,
+                        (
+                            current_user.id,
+                            c_rest_id,
+                            c_id,
+                            subtotal,
+                            delivery_fee,
+                            total_amount,
+                            c_delivery_address or current_user.delivery_address,
+                            live_eta if live_eta is not None else c_eta,
+                            now_ist,
+                            now_ist,
+                        ),
+                    )
+                    order_id = cur.fetchone()[0]
+
+                    cur.executemany(
+                        """
+                        INSERT INTO order_items (
+                            order_id, dish_id, dish_name, unit_price, quantity, line_total
+                        ) VALUES (%s, %s, %s, %s, %s, %s)
+                        """,
+                        [
+                            (
+                                order_id,
+                                item.dish_id,
+                                item.dish_name,
+                                item.unit_price,
+                                item.quantity,
+                                item.line_total,
+                            )
+                            for item in items
+                        ],
+                    )
+
+                    cur.execute("DELETE FROM cart_items WHERE cart_id = %s", (cart_id,))
+                    cur.execute(
+                        """
+                        UPDATE carts
+                        SET restaurant_id = NULL,
+                            version = version + 1,
+                            updated_at = %s
+                        WHERE id = %s
+                        """,
+                        (now_ist, cart_id),
+                    )
+
+                return _fetch_order_response(conn, order_id, current_user.id, now_ist, speedup)
+    except pg_errors.UniqueViolation:
+        raise _error(
+            status.HTTP_409_CONFLICT,
+            "confirmation_already_used",
+            "This confirmation ID has already been used.",
+        ) from None
+
+
+def track_order_for_user(
+    current_user: UserProfile,
+    order_id: str,
+    *,
+    now: datetime,
+    speedup: float,
+) -> OrderResponse:
+    oid = _parse_order_uuid(order_id)
+    with get_connection() as conn:
+        with conn.transaction():
+            return _fetch_order_response(conn, oid, current_user.id, now, speedup)
+
+
+def cancel_order_for_user(
+    current_user: UserProfile,
+    order_id: str,
+    *,
+    now: datetime,
+    speedup: float,
+) -> OrderResponse:
+    oid = _parse_order_uuid(order_id)
+    now_ist = to_ist(now)
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT status, created_at
+                    FROM orders
+                    WHERE id = %s AND user_id = %s
+                    FOR UPDATE
+                    """,
+                    (oid, current_user.id),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise _error(
+                        status.HTTP_404_NOT_FOUND, "order_not_found", "Order not found."
+                    )
+                db_status, created_at = row
+                live_status, _ = compute_order_status(
+                    created_at, db_status, now=now_ist, speedup=speedup
+                )
+                if live_status == "CANCELLED":
+                    raise _error(
+                        status.HTTP_409_CONFLICT,
+                        "order_already_cancelled",
+                        "Order is already cancelled.",
+                    )
+                if live_status not in CANCELLABLE_STATUSES:
+                    raise _error(
+                        status.HTTP_409_CONFLICT,
+                        "order_not_cancellable",
+                        f"Order cannot be cancelled once it is {live_status}.",
+                    )
+                cur.execute(
+                    """
+                    UPDATE orders
+                    SET status = 'CANCELLED',
+                        cancelled_at = %s,
+                        updated_at = %s
+                    WHERE id = %s AND user_id = %s
+                    """,
+                    (now_ist, now_ist, oid, current_user.id),
+                )
+
+            return _fetch_order_response(conn, oid, current_user.id, now_ist, speedup)
+
+
+def register_order_routes(get_current_user_dep: Any) -> APIRouter:
+    router = APIRouter(prefix="/api/orders", tags=["orders"])
+
+    @router.post("/preview", response_model=OrderPreviewResponse)
+    def preview_order(
+        payload: OrderPreviewRequest | None = None,
+        current_user: UserProfile = Depends(get_current_user_dep),
+        now: datetime = Depends(get_now),
+    ) -> OrderPreviewResponse:
+        ack_total = payload.acknowledge_total if payload is not None else None
+        return preview_order_for_user(
+            current_user, now=now, acknowledge_total=ack_total
+        )
 
     @router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
     def place_order(
@@ -576,204 +875,9 @@ def register_order_routes(get_current_user_dep: Any) -> APIRouter:
         now: datetime = Depends(get_now),
         speedup: float = Depends(get_order_speedup),
     ) -> OrderResponse:
-        conf_uuid = _parse_confirmation_uuid(payload.confirmation_id)
-        now_ist = to_ist(now)
-
-        try:
-            with get_connection() as conn:
-                with conn.transaction():
-                    with conn.cursor() as cur:
-                        # Lock confirmation strictly scoped to authenticated user.
-                        # Concurrent calls with the same ID serialize here.
-                        cur.execute(
-                            """
-                            SELECT id, cart_id, cart_version, restaurant_id,
-                                   subtotal, delivery_fee, total_amount,
-                                   requires_high_value_ack, high_value_confirmed,
-                                   delivery_address, eta_minutes, expires_at, used_at
-                            FROM confirmations
-                            WHERE id = %s AND user_id = %s
-                            FOR UPDATE
-                            """,
-                            (conf_uuid, current_user.id),
-                        )
-                        conf = cur.fetchone()
-
-                    if conf is None:
-                        raise _error(
-                            status.HTTP_404_NOT_FOUND,
-                            "confirmation_not_found",
-                            "Confirmation ID not found.",
-                        )
-
-                    (
-                        c_id,
-                        c_cart_id,
-                        c_cart_version,
-                        c_rest_id,
-                        _c_subtotal,
-                        _c_fee,
-                        c_total,
-                        c_req_hv_ack,
-                        c_hv_confirmed,
-                        c_delivery_address,
-                        c_eta,
-                        c_expires_at,
-                        c_used_at,
-                    ) = conf
-
-                    if c_used_at is not None:
-                        raise _error(
-                            status.HTTP_409_CONFLICT,
-                            "confirmation_already_used",
-                            "This confirmation ID has already been used.",
-                        )
-                    if to_ist(c_expires_at) <= now_ist:
-                        raise _error(
-                            status.HTTP_400_BAD_REQUEST,
-                            "confirmation_expired",
-                            "This confirmation ID has expired. Please preview the order again.",
-                        )
-                    if c_req_hv_ack and not c_hv_confirmed:
-                        raise _error(
-                            status.HTTP_400_BAD_REQUEST,
-                            "acknowledgement_required",
-                            "Explicit acknowledgement of the total is required.",
-                        )
-
-                    # Lock user's cart and verify version & restaurant match preview.
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT id, restaurant_id, version FROM carts WHERE user_id = %s FOR UPDATE",
-                            (current_user.id,),
-                        )
-                        cart_row = cur.fetchone()
-
-                    if cart_row is None or cart_row[0] != c_cart_id:
-                        raise _error(
-                            status.HTTP_409_CONFLICT,
-                            "cart_changed",
-                            "Your cart no longer matches this preview. Please preview again.",
-                        )
-                    cart_id, cart_rest_id, cart_version = cart_row
-                    if cart_version != c_cart_version or cart_rest_id != c_rest_id:
-                        raise _error(
-                            status.HTTP_409_CONFLICT,
-                            "cart_changed",
-                            "Your cart changed after preview. Please preview the order again.",
-                        )
-
-                    # Re-check diet, allergens, open hours, and exact live total.
-                    (
-                        items,
-                        subtotal,
-                        delivery_fee,
-                        total_amount,
-                        live_eta,
-                        _rest_name,
-                    ) = _validate_and_price_cart_items(conn, cart_id, current_user, now_ist)
-
-                    if total_amount != c_total.quantize(Decimal("0.01")):
-                        raise _error(
-                            status.HTTP_409_CONFLICT,
-                            "total_mismatch",
-                            "The order total changed since preview. Please preview the order again.",
-                        )
-
-                    over_hv, over_budget, _ = _acknowledgement_warnings(
-                        total_amount, current_user.default_budget
-                    )
-                    if (over_hv or over_budget) and not c_hv_confirmed:
-                        raise _error(
-                            status.HTTP_400_BAD_REQUEST,
-                            "acknowledgement_required",
-                            "Explicit acknowledgement of the exact total is required. Please preview again.",
-                        )
-
-                    # Atomically consume confirmation (defense-in-depth alongside FOR UPDATE & UNIQUE).
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            """
-                            UPDATE confirmations
-                            SET used_at = %s
-                            WHERE id = %s AND user_id = %s AND used_at IS NULL
-                            """,
-                            (now_ist, c_id, current_user.id),
-                        )
-                        if cur.rowcount != 1:
-                            raise _error(
-                                status.HTTP_409_CONFLICT,
-                                "confirmation_already_used",
-                                "This confirmation ID has already been used.",
-                            )
-
-                        cur.execute(
-                            """
-                            INSERT INTO orders (
-                                user_id, restaurant_id, confirmation_id, status,
-                                subtotal, delivery_fee, total_amount,
-                                delivery_address, eta_minutes, created_at, updated_at
-                            ) VALUES (
-                                %s, %s, %s, 'PLACED',
-                                %s, %s, %s,
-                                %s, %s, %s, %s
-                            )
-                            RETURNING id
-                            """,
-                            (
-                                current_user.id,
-                                c_rest_id,
-                                c_id,
-                                subtotal,
-                                delivery_fee,
-                                total_amount,
-                                c_delivery_address or current_user.delivery_address,
-                                live_eta if live_eta is not None else c_eta,
-                                now_ist,
-                                now_ist,
-                            ),
-                        )
-                        order_id = cur.fetchone()[0]
-
-                        cur.executemany(
-                            """
-                            INSERT INTO order_items (
-                                order_id, dish_id, dish_name, unit_price, quantity, line_total
-                            ) VALUES (%s, %s, %s, %s, %s, %s)
-                            """,
-                            [
-                                (
-                                    order_id,
-                                    item.dish_id,
-                                    item.dish_name,
-                                    item.unit_price,
-                                    item.quantity,
-                                    item.line_total,
-                                )
-                                for item in items
-                            ],
-                        )
-
-                        # Empty cart_items while KEEPING the carts row; clear restaurant_id & bump version.
-                        cur.execute("DELETE FROM cart_items WHERE cart_id = %s", (cart_id,))
-                        cur.execute(
-                            """
-                            UPDATE carts
-                            SET restaurant_id = NULL,
-                                version = version + 1,
-                                updated_at = %s
-                            WHERE id = %s
-                            """,
-                            (now_ist, cart_id),
-                        )
-
-                    return _fetch_order_response(conn, order_id, current_user.id, now_ist, speedup)
-        except pg_errors.UniqueViolation:
-            raise _error(
-                status.HTTP_409_CONFLICT,
-                "confirmation_already_used",
-                "This confirmation ID has already been used.",
-            ) from None
+        return place_order_for_user(
+            current_user, payload.confirmation_id, now=now, speedup=speedup
+        )
 
     @router.get("", response_model=list[OrderResponse])
     def list_orders(
@@ -801,10 +905,7 @@ def register_order_routes(get_current_user_dep: Any) -> APIRouter:
         now: datetime = Depends(get_now),
         speedup: float = Depends(get_order_speedup),
     ) -> OrderResponse:
-        oid = _parse_order_uuid(order_id)
-        with get_connection() as conn:
-            with conn.transaction():
-                return _fetch_order_response(conn, oid, current_user.id, now, speedup)
+        return track_order_for_user(current_user, order_id, now=now, speedup=speedup)
 
     @router.post("/{order_id}/cancel", response_model=OrderResponse)
     def cancel_order(
@@ -813,52 +914,6 @@ def register_order_routes(get_current_user_dep: Any) -> APIRouter:
         now: datetime = Depends(get_now),
         speedup: float = Depends(get_order_speedup),
     ) -> OrderResponse:
-        oid = _parse_order_uuid(order_id)
-        now_ist = to_ist(now)
-        with get_connection() as conn:
-            with conn.transaction():
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT status, created_at
-                        FROM orders
-                        WHERE id = %s AND user_id = %s
-                        FOR UPDATE
-                        """,
-                        (oid, current_user.id),
-                    )
-                    row = cur.fetchone()
-                    if row is None:
-                        raise _error(
-                            status.HTTP_404_NOT_FOUND, "order_not_found", "Order not found."
-                        )
-                    db_status, created_at = row
-                    live_status, _ = compute_order_status(
-                        created_at, db_status, now=now_ist, speedup=speedup
-                    )
-                    if live_status == "CANCELLED":
-                        raise _error(
-                            status.HTTP_409_CONFLICT,
-                            "order_already_cancelled",
-                            "Order is already cancelled.",
-                        )
-                    if live_status not in CANCELLABLE_STATUSES:
-                        raise _error(
-                            status.HTTP_409_CONFLICT,
-                            "order_not_cancellable",
-                            f"Order cannot be cancelled once it is {live_status}.",
-                        )
-                    cur.execute(
-                        """
-                        UPDATE orders
-                        SET status = 'CANCELLED',
-                            cancelled_at = %s,
-                            updated_at = %s
-                        WHERE id = %s AND user_id = %s
-                        """,
-                        (now_ist, now_ist, oid, current_user.id),
-                    )
-
-                return _fetch_order_response(conn, oid, current_user.id, now_ist, speedup)
+        return cancel_order_for_user(current_user, order_id, now=now, speedup=speedup)
 
     return router

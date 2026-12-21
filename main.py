@@ -15,6 +15,7 @@ Security invariants:
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
@@ -42,9 +43,19 @@ from auth import (
     validate_password,
     verify_password,
 )
-from db import get_connection
+from commerce import register_routes
+from db import close_pool, get_connection
 
-app = FastAPI(title="Twiggy Genie API", version="0.2.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        close_pool()
+
+
+app = FastAPI(title="Twiggy Genie API", version="0.3.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -495,3 +506,6 @@ def create_eval_token(payload: EvalTokenRequest) -> EvalTokenResponse:
             raw_token, _ = issue_token(conn, user_id)
 
     return EvalTokenResponse(token=raw_token)
+
+
+app.include_router(register_routes(get_current_user))

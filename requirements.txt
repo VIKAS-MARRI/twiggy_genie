@@ -23,6 +23,7 @@ packaging==26.4
 pluggy==1.7.0
 psycopg==3.3.10
 psycopg-binary==3.3.10
+psycopg-pool==3.3.4
 pycparser==3.12
 pydantic==2.14.4
 pydantic_core==2.50.5

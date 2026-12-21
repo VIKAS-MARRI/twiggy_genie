@@ -45,12 +45,14 @@ from auth import (
 )
 from commerce import register_routes
 from db import close_pool, get_connection
+from genie import ensure_genie_tables, register_genie_routes
 from mcp_server import create_mcp_route, mcp_lifespan
 from orders import register_order_routes
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    ensure_genie_tables()
     try:
         async with mcp_lifespan():
             yield
@@ -58,7 +60,7 @@ async def lifespan(_app: FastAPI):
         close_pool()
 
 
-app = FastAPI(title="Twiggy Genie API", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="Twiggy Genie API", version="0.5.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -513,4 +515,5 @@ def create_eval_token(payload: EvalTokenRequest) -> EvalTokenResponse:
 
 app.include_router(register_routes(get_current_user))
 app.include_router(register_order_routes(get_current_user))
+app.include_router(register_genie_routes(get_current_user))
 app.router.routes.append(create_mcp_route())

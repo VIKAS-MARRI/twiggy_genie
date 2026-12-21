@@ -190,3 +190,38 @@ CREATE INDEX IF NOT EXISTS idx_orders_active_status
 
 CREATE INDEX IF NOT EXISTS idx_order_items_order_id
     ON order_items (order_id);
+
+-- 10. genie_conversations (per-user chat sessions + server-enforced confirmation state)
+CREATE TABLE IF NOT EXISTS genie_conversations (
+    id                       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id                  UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    pending_confirmation_id  UUID REFERENCES confirmations(id) ON DELETE RESTRICT,
+    pending_cart_version     INTEGER,
+    pending_total            NUMERIC(10, 2),
+    pending_ack_required     BOOLEAN NOT NULL DEFAULT FALSE,
+    pending_ack_total        NUMERIC(10, 2),
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 11. genie_messages (per-user conversation history + eval telemetry)
+CREATE TABLE IF NOT EXISTS genie_messages (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    conversation_id   UUID NOT NULL REFERENCES genie_conversations(id) ON DELETE RESTRICT,
+    user_id           UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    role              TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
+    content           JSONB NOT NULL,
+    latency_ms        INTEGER,
+    tool_calls_count  INTEGER,
+    prompt_tokens     INTEGER,
+    output_tokens     INTEGER,
+    total_tokens      INTEGER,
+    model             TEXT,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_genie_conversations_user_updated
+    ON genie_conversations (user_id, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_genie_messages_conv_created
+    ON genie_messages (conversation_id, created_at ASC, id ASC);

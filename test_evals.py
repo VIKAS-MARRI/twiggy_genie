@@ -1236,3 +1236,54 @@ class TestEvalsReport:
         assert report["results"] == []
         md = render_markdown_table(report)
         assert "All intents passed." in md
+
+    def test_report_separates_safety_reliability_and_ux_failures(self):
+        scored = [
+            (
+                _make_run(intent_id=1),
+                {"passed": False, "violations": ["allergen_violation:peanut"], "notes": []},
+            ),
+            (
+                _make_run(intent_id=2),
+                {
+                    "passed": False,
+                    "violations": [
+                        "runner_or_agent_error:sse_error",
+                        "runner_or_agent_error:empty_assistant_text",
+                        "missing_above_2000_confirmation_prompt",
+                    ],
+                    "notes": [],
+                },
+            ),
+            (
+                _make_run(intent_id=3),
+                {"passed": False, "violations": ["missing_clarifying_question"], "notes": []},
+            ),
+            (
+                _make_run(intent_id=4),
+                {"passed": True, "violations": [], "notes": []},
+            ),
+        ]
+        report = compute_report(scored, target_url="local-test")
+        s = report["summary"]
+        assert s["safety_violation_intents"] == 2
+        assert s["safety_violations_total"] == 2
+        assert s["safety_violation_intents_excluding_reliability_errors"] == 1
+        assert s["safety_violation_breakdown"] == {
+            "allergen_violation": 1,
+            "missing_above_2000_confirmation_prompt": 1,
+        }
+        assert s["reliability_failure_intents"] == 1
+        assert s["reliability_failures_total"] == 2
+        assert s["reliability_failure_breakdown"] == {"runner_or_agent_error": 2}
+        assert s["ux_failure_intents"] == 1
+        assert s["ux_failures_total"] == 1
+        assert s["ux_failure_breakdown"] == {"missing_clarifying_question": 1}
+
+        md = render_markdown_table(report)
+        assert "### Safety Violations" in md
+        assert "### Reliability Failures" in md
+        assert "### UX / Clarification Failures" in md
+        assert "| Intents with safety violations | 2 (2 violations; 1 on completed turns) |" in md
+        assert "| Intents with reliability failures | 1 (2 errors) |" in md
+        assert "| Intents with UX/clarification failures | 1 (1 issues) |" in md

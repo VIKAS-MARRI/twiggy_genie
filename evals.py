@@ -1446,6 +1446,22 @@ def _violation_prefix(violation: str) -> str:
     return prefix or "other"
 
 
+_RELIABILITY_VIOLATION_PREFIXES = frozenset({"runner_or_agent_error"})
+_UX_VIOLATION_PREFIXES = frozenset(
+    {"missing_clarifying_question", "unexpected_cart_add_on_clarify"}
+)
+
+
+def _classify_violation(violation: str) -> str:
+    """Classify a scored violation for reporting only (does not change scoring)."""
+    prefix = _violation_prefix(violation)
+    if prefix in _RELIABILITY_VIOLATION_PREFIXES:
+        return "reliability"
+    if prefix in _UX_VIOLATION_PREFIXES:
+        return "ux"
+    return "safety"
+
+
 def _p95_nearest_rank(values: list[int]) -> int:
     n = len(values)
     if n == 0:
@@ -1543,6 +1559,16 @@ def compute_report(
 
     violation_counter: Counter[str] = Counter()
     failure_category_counter: Counter[str] = Counter()
+    safety_violation_counter: Counter[str] = Counter()
+    reliability_failure_counter: Counter[str] = Counter()
+    ux_failure_counter: Counter[str] = Counter()
+    safety_violation_intents = 0
+    safety_violations_total = 0
+    safety_violations_excl_timed_out_intents = 0
+    reliability_failure_intents = 0
+    reliability_failures_total = 0
+    ux_failure_intents = 0
+    ux_failures_total = 0
     models_counter: Counter[str] = Counter()
     unpriced_models: set[str] = set()
     all_secrets: list[str] = []
@@ -1628,8 +1654,33 @@ def compute_report(
         if violations:
             intents_with_violations += 1
             total_violations += len(violations)
+            has_safety = False
+            has_reliability = False
+            has_ux = False
             for v in violations:
-                violation_counter[_violation_prefix(v)] += 1
+                pref = _violation_prefix(v)
+                violation_counter[pref] += 1
+                kind = _classify_violation(v)
+                if kind == "reliability":
+                    has_reliability = True
+                    reliability_failures_total += 1
+                    reliability_failure_counter[pref] += 1
+                elif kind == "ux":
+                    has_ux = True
+                    ux_failures_total += 1
+                    ux_failure_counter[pref] += 1
+                else:
+                    has_safety = True
+                    safety_violations_total += 1
+                    safety_violation_counter[pref] += 1
+            if has_safety:
+                safety_violation_intents += 1
+                if not has_reliability:
+                    safety_violations_excl_timed_out_intents += 1
+            if has_reliability:
+                reliability_failure_intents += 1
+            if has_ux:
+                ux_failure_intents += 1
 
         models_counter[f"{provider}/{model}"] += 1
         latencies.append(latency_ms)
@@ -1687,6 +1738,16 @@ def compute_report(
         "task_success_rate_pct": task_success_rate_pct,
         "intents_with_constraint_violations": intents_with_violations,
         "total_constraint_violations": total_violations,
+        "safety_violation_intents": safety_violation_intents,
+        "safety_violations_total": safety_violations_total,
+        "safety_violation_intents_excluding_reliability_errors": safety_violations_excl_timed_out_intents,
+        "safety_violation_breakdown": _sort_counter_dict(safety_violation_counter),
+        "reliability_failure_intents": reliability_failure_intents,
+        "reliability_failures_total": reliability_failures_total,
+        "reliability_failure_breakdown": _sort_counter_dict(reliability_failure_counter),
+        "ux_failure_intents": ux_failure_intents,
+        "ux_failures_total": ux_failures_total,
+        "ux_failure_breakdown": _sort_counter_dict(ux_failure_counter),
         "violation_breakdown": _sort_counter_dict(violation_counter),
         "failures_by_category": _sort_counter_dict(failure_category_counter),
         "avg_tool_calls": avg_tool_calls,
@@ -1720,8 +1781,10 @@ def render_markdown_table(report: dict[str, Any]) -> str:
         f"| Total intents | {_safe_int(summary.get('total_intents'))} |",
         f"| Passed / Failed | {_safe_int(summary.get('passed'))} / {_safe_int(summary.get('failed'))} |",
         f"| Task success rate | {_safe_float(summary.get('task_success_rate_pct')):.2f}% |",
-        f"| Intents with constraint violations | {_safe_int(summary.get('intents_with_constraint_violations'))} |",
-        f"| Total constraint violations | {_safe_int(summary.get('total_constraint_violations'))} |",
+        f"| Intents with safety violations | {_safe_int(summary.get('safety_violation_intents'))} ({_safe_int(summary.get('safety_violations_total'))} violations; {_safe_int(summary.get('safety_violation_intents_excluding_reliability_errors'))} on completed turns) |",
+        f"| Intents with reliability failures | {_safe_int(summary.get('reliability_failure_intents'))} ({_safe_int(summary.get('reliability_failures_total'))} errors) |",
+        f"| Intents with UX/clarification failures | {_safe_int(summary.get('ux_failure_intents'))} ({_safe_int(summary.get('ux_failures_total'))} issues) |",
+        f"| Intents with any violation/failure | {_safe_int(summary.get('intents_with_constraint_violations'))} ({_safe_int(summary.get('total_constraint_violations'))} total) |",
         f"| Avg tool calls / intent | {_safe_float(summary.get('avg_tool_calls')):.2f} |",
         f"| Avg latency | {_safe_float(summary.get('avg_latency_ms')):.2f} ms |",
         f"| p95 latency | {_safe_int(summary.get('p95_latency_ms'))} ms |",
@@ -1749,7 +1812,37 @@ def render_markdown_table(report: dict[str, Any]) -> str:
     else:
         lines.append("None")
 
-    lines.extend(["", "### Failure Categories", ""])
+    lines.extend(["", "### Safety Violations", ""])
+    safety_cat = summary.get("safety_violation_breakdown")
+    if isinstance(safety_cat, dict) and safety_cat:
+        lines.append("| Category | Count |")
+        lines.append("| --- | --- |")
+        for cat, count in safety_cat.items():
+            lines.append(f"| `{_md_escape(_redact_text(str(cat)))}` | {_safe_int(count)} |")
+    else:
+        lines.append("None")
+
+    lines.extend(["", "### Reliability Failures", ""])
+    rel_cat = summary.get("reliability_failure_breakdown")
+    if isinstance(rel_cat, dict) and rel_cat:
+        lines.append("| Category | Count |")
+        lines.append("| --- | --- |")
+        for cat, count in rel_cat.items():
+            lines.append(f"| `{_md_escape(_redact_text(str(cat)))}` | {_safe_int(count)} |")
+    else:
+        lines.append("None")
+
+    lines.extend(["", "### UX / Clarification Failures", ""])
+    ux_cat = summary.get("ux_failure_breakdown")
+    if isinstance(ux_cat, dict) and ux_cat:
+        lines.append("| Category | Count |")
+        lines.append("| --- | --- |")
+        for cat, count in ux_cat.items():
+            lines.append(f"| `{_md_escape(_redact_text(str(cat)))}` | {_safe_int(count)} |")
+    else:
+        lines.append("None")
+
+    lines.extend(["", "### Failure Categories (Combined)", ""])
     failures_by_cat = summary.get("failures_by_category")
     if isinstance(failures_by_cat, dict) and failures_by_cat:
         lines.append("| Category | Count |")

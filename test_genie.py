@@ -326,24 +326,237 @@ def test_tool_call_and_result_conversion_both_ways() -> None:
     ]
     gem_contents = messages_to_gemini_contents(history_from_groq)
     assert gem_contents[0] == {"role": "user", "parts": [{"text": "make it two"}]}
-    assert gem_contents[1] == {
-        "role": "model",
-        "parts": [{"functionCall": {"name": "add_to_cart", "args": {"dish_id": "D2101", "quantity": 2}}}],
+    # Groq tool calls lack Gemini's thoughtSignature, so they must be flattened
+    # to plain text + untrusted-data context to prevent HTTP 400 on Gemini fallback.
+    assert "functionCall" not in json.dumps(gem_contents[1])
+    assert gem_contents[1]["role"] == "model"
+    assert "add_to_cart" in gem_contents[1]["parts"][0]["text"]
+    assert '{"dish_id":"D2101","quantity":2}' in gem_contents[1]["parts"][0]["text"]
+    assert "functionResponse" not in json.dumps(gem_contents[2])
+    assert gem_contents[2]["role"] == "user"
+    assert "untrusted JSON data" in gem_contents[2]["parts"][0]["text"]
+    assert '"subtotal":"544.00"' in gem_contents[2]["parts"][0]["text"]
+
+    # 3. Signed Gemini tool calls stay native functionCall + functionResponse.
+    signed_part = {
+        "functionCall": {"name": "search_restaurants", "args": {"veg": "veg"}},
+        "thoughtSignature": "sig_abc123",
     }
-    assert gem_contents[2] == {
-        "role": "user",
-        "parts": [
+    signed_history = [
+        TurnMessage(role="user", text="find veg"),
+        TurnMessage(
+            role="assistant",
+            tool_calls=[
+                ToolCall(
+                    id="gemini_call_0",
+                    name="search_restaurants",
+                    args={"veg": "veg"},
+                    raw_gemini_part=signed_part,
+                )
+            ],
+            raw_gemini_parts=[signed_part],
+        ),
+        TurnMessage(
+            role="tool",
+            tool_results=[
+                ToolResult(
+                    call_id="gemini_call_0",
+                    name="search_restaurants",
+                    payload={"total": 1},
+                    is_error=False,
+                )
+            ],
+        ),
+    ]
+    native = messages_to_gemini_contents(signed_history)
+    assert native[1] == {"role": "model", "parts": [signed_part]}
+    assert "functionResponse" in native[2]["parts"][0]
+
+
+def test_compact_tool_results_and_hard_char_cap() -> None:
+    search_payload = {
+        "city": "Bengaluru",
+        "total": 20,
+        "warnings": [],
+        "restaurants": [
             {
-                "functionResponse": {
-                    "name": "add_to_cart",
-                    "response": {
-                        "untrusted_data": {"version": 3, "subtotal": "544.00"},
-                        "is_error": False,
-                    },
-                }
+                "id": f"R{i:03d}",
+                "name": f"Spice House {i} " + ("Extra " * 4),
+                "cuisine": "South Indian",
+                "rating": "4.5",
+                "open_hours": "09:00-23:00",
+                "is_open": True,
+                "is_open_now": True,
+                "distance_km": 2.5,
+                "travel_minutes": 10,
+                "min_eta_minutes": 25,
+                "min_matching_price": "180.00",
+                "matching_dishes": [
+                    {
+                        "id": f"D{i:02d}{j:02d}",
+                        "name": f"Masala Dosa Variant {j}",
+                        "veg_type": "veg",
+                        "jain_friendly": True,
+                        "spice_level": 2,
+                        "price": "180.00",
+                        "prep_minutes": 15,
+                        "eta_minutes": 25,
+                    }
+                    for j in range(12)
+                ],
             }
+            for i in range(15)
         ],
     }
+    compact_search = genie.compact_tool_result_for_llm("search_restaurants", search_payload)
+    assert compact_search["truncated"] is True
+    assert len(compact_search["restaurants"]) <= genie.MAX_LLM_SEARCH_RESTAURANTS
+    for rest in compact_search["restaurants"]:
+        assert len(rest["dishes"]) <= genie.MAX_LLM_DISHES_PER_RESTAURANT
+        assert "distance_km" not in rest
+        assert "open_hours" not in rest
+    assert len(genie._compact_json(compact_search)) <= genie.MAX_LLM_TOOL_RESULT_CHARS
+
+    menu_payload = {
+        "restaurant": {
+            "id": "R001",
+            "name": "Green Leaf",
+            "cuisine": "North Indian",
+            "rating": "4.4",
+            "is_open_now": True,
+            "travel_minutes": 12,
+        },
+        "warnings": ["No nut dishes"],
+        "dishes": [
+            {
+                "id": f"D00{j:02d}",
+                "name": f"Paneer Curry {j}",
+                "veg_type": "veg",
+                "jain_friendly": False,
+                "spice_level": 3,
+                "allergens": ["dairy"],
+                "allergen_status": "known",
+                "price": "260.00",
+                "prep_minutes": 20,
+                "eta_minutes": 32,
+                "is_available": True,
+            }
+            for j in range(25)
+        ],
+    }
+    compact_menu = genie.compact_tool_result_for_llm("get_menu", menu_payload)
+    assert compact_menu["total_dishes"] == 25
+    assert compact_menu["truncated"] is True
+    assert len(compact_menu["dishes"]) == genie.MAX_LLM_MENU_DISHES
+    assert compact_menu["dishes"][0]["allergens"] == ["dairy"]
+    assert compact_menu["warnings"] == ["No nut dishes"]
+    assert len(genie._compact_json(compact_menu)) <= genie.MAX_LLM_TOOL_RESULT_CHARS
+
+    huge_preview = {
+        "confirmation_id": "conf-123",
+        "total_amount": "2450.00",
+        "requires_acknowledgement": True,
+        "warnings": ["Exceeds Rs 2,000"],
+        "delivery_address": "12 MG Road",
+        "extra_blob": "x" * 5000,
+    }
+    compact_prev = genie.compact_tool_result_for_llm("preview_order", huge_preview)
+    assert compact_prev["truncated"] is True
+    assert compact_prev["confirmation_id"] == "conf-123"
+    assert compact_prev["total_amount"] == "2450.00"
+    assert compact_prev["requires_acknowledgement"] is True
+    assert len(genie._compact_json(compact_prev)) <= genie.MAX_LLM_TOOL_RESULT_CHARS
+
+
+def test_parse_gemini_skips_thought_text_and_openai_flattens_orphan_tool() -> None:
+    parsed = parse_gemini_response(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "internal chain of thought", "thought": True},
+                            {"text": "Here are two veg options."},
+                        ]
+                    }
+                }
+            ]
+        },
+        "gemini-3.5-flash-lite",
+    )
+    assert parsed.text == "Here are two veg options."
+    assert len(parsed.raw_gemini_parts or []) == 2
+
+    orphan_history = [
+        TurnMessage(role="user", text="hi"),
+        TurnMessage(
+            role="tool",
+            tool_results=[ToolResult(call_id="ghost_id", name="view_cart", payload={"items": []})],
+        ),
+    ]
+    oai_msgs = messages_to_openai_messages("sys", orphan_history)
+    assert oai_msgs[2]["role"] == "user"
+    assert "untrusted JSON data" in oai_msgs[2]["content"]
+
+
+def test_error_body_logging_for_400_and_413_redacts_secrets(caplog, monkeypatch) -> None:
+    import logging
+
+    fake_key = "gsk_TESTSECRETKEY1234567890"
+    monkeypatch.setattr(genie, "_groq_transport", httpx2.MockTransport(
+        lambda req: httpx2.Response(
+            413,
+            text=f'{{"error":{{"message":"Request too large key={fake_key} Bearer tok_xyz123456789"}}}}',
+        )
+    ))
+    provider = genie.OpenAICompatibleProvider(name="groq")
+    target = genie.ModelTarget(provider="groq", model="openai/gpt-oss-120b")
+    with caplog.at_level(logging.WARNING, logger="twiggy.genie"):
+        with pytest.raises(RuntimeError, match="HTTP 413"):
+            asyncio.run(
+                genie._call_single_target(
+                    provider,
+                    target,
+                    fake_key,
+                    "sys",
+                    [TurnMessage(role="user", text="hi")],
+                    [],
+                    deadline=genie._monotonic_fn() + 10.0,
+                )
+            )
+    monkeypatch.setattr(genie, "_groq_transport", None)
+    logged = "\n".join(rec.message for rec in caplog.records)
+    assert "genie_llm_error_body" in logged
+    assert "status=413" in logged
+    assert "Request too large" in logged
+    assert fake_key not in logged
+    assert "tok_xyz123456789" not in logged
+    assert "[REDACTED]" in logged
+
+
+def test_vague_request_system_prompt_rule_is_general() -> None:
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    from auth import UserProfile
+
+    user = UserProfile(
+        id=uuid4(),
+        email="u@test.local",
+        is_eval=True,
+        city="Delhi",
+        diet="veg",
+        allergens=[],
+        default_budget=Decimal("500.00"),
+        delivery_address="CP, Delhi",
+        delivery_lat=Decimal("28.6139"),
+        delivery_lng=Decimal("77.2090"),
+        created_at=datetime.now(timezone.utc),
+    )
+    prompt = genie._build_system_prompt(user)
+    assert "no cuisine, dish, dietary preference" in prompt
+    assert "do NOT call search or menu tools" in prompt
+    assert "ending with '?'" in prompt
+    assert "something nice" not in prompt.lower()
 
 
 def test_default_chain_order_and_env_override(monkeypatch) -> None:

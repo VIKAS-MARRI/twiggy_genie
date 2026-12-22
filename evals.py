@@ -787,6 +787,94 @@ def run_intent(
     return record
 
 
+_QUOTA_ERROR_RE = re.compile(
+    r"(429|quota|rate[_ ]?limit|temporarily\s+busy|too\s+many\s+requests|resource[_ ]?exhausted)",
+    re.I,
+)
+
+
+def is_quota_error_record(record: dict[str, Any]) -> bool:
+    """Return True when a run record represents a quota/rate-limit failure (not a completed run)."""
+    if not isinstance(record, dict):
+        return False
+    if record.get("http_status") == 429:
+        return True
+    runner_err = str(record.get("runner_error") or "")
+    if runner_err and _QUOTA_ERROR_RE.search(runner_err):
+        return True
+    sse_events = record.get("sse_events") if isinstance(record.get("sse_events"), dict) else {}
+    sse_errors = sse_events.get("error") if isinstance(sse_events.get("error"), list) else []
+    for err in sse_errors:
+        msg = str(err.get("message") if isinstance(err, dict) else err or "")
+        if _QUOTA_ERROR_RE.search(msg):
+            return True
+    # All models in the fallback chain failed -> Genie emits provider=none, model=none, llm_calls=0 WITH an SSE error.
+    if (
+        sse_errors
+        and str(record.get("provider") or "none") == "none"
+        and str(record.get("model") or "none") == "none"
+        and _safe_int(record.get("llm_calls"), 0) == 0
+    ):
+        return True
+    return False
+
+
+def compute_rate_limit_backoff(
+    attempt: int,
+    retry_after: str | float | None = None,
+    *,
+    base: float = 2.0,
+    cap: float = 60.0,
+) -> float:
+    """Exponential backoff capped at `cap`, honoring Retry-After when present."""
+    if retry_after is not None:
+        try:
+            parsed = float(str(retry_after).strip())
+            if parsed >= 0:
+                return min(parsed, cap)
+        except ValueError:
+            pass
+    delay = base * (2 ** max(0, attempt))
+    return min(delay, cap)
+
+
+def load_checkpoint(path: str | Path) -> dict[int, dict[str, Any]]:
+    """Load completed non-quota intent records keyed by intent_id."""
+    p = Path(path)
+    if not p.exists():
+        return {}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    items = raw.get("completed_records") if isinstance(raw, dict) else raw
+    out: dict[int, dict[str, Any]] = {}
+    if isinstance(items, list):
+        for rec in items:
+            if not isinstance(rec, dict):
+                continue
+            if is_quota_error_record(rec):
+                continue
+            iid = rec.get("intent_id")
+            if isinstance(iid, int) and not isinstance(iid, bool):
+                out[iid] = rec
+    return out
+
+
+def save_checkpoint(path: str | Path, records: list[dict[str, Any]]) -> None:
+    """Atomically save ONLY completed non-quota intent records (tokens scrubbed)."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    completed = [r for r in records if isinstance(r, dict) and not is_quota_error_record(r)]
+    secrets: list[str] = []
+    _collect_secret_values(completed, secrets)
+    sanitized = _scrub_obj({"completed_records": completed}, tuple(secrets))
+    _assert_no_user_token_key(sanitized)
+    tmp_path = p.with_suffix(p.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(sanitized, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_path.replace(p)
+
+
 def run_all_intents(
     intents: list[dict[str, Any]],
     *,
@@ -796,6 +884,10 @@ def run_all_intents(
     timeout_seconds: float = 90.0,
     cleanup: bool = True,
     verbose: bool = True,
+    checkpoint_path: str | Path | None = None,
+    resume: bool = False,
+    max_consecutive_quota_errors: int = 3,
+    quota_backoff_base: float = 5.0,
 ) -> list[dict[str, Any]]:
     server: uvicorn.Server | None = None
     thread: threading.Thread | None = None
@@ -805,25 +897,82 @@ def run_all_intents(
         target_url, server, thread = _start_local_server()
     target_url = target_url.rstrip("/")
 
-    records: list[dict[str, Any]] = []
+    completed_by_id: dict[int, dict[str, Any]] = {}
+    if resume and checkpoint_path is not None:
+        completed_by_id = load_checkpoint(checkpoint_path)
+        if verbose and completed_by_id:
+            print(
+                f"Resuming from checkpoint {checkpoint_path}: skipping {len(completed_by_id)} completed intents.",
+                flush=True,
+            )
+
+    records_by_id: dict[int, dict[str, Any]] = dict(completed_by_id)
     created_user_ids: list[str] = []
+    consecutive_quota = 0
+    quota_blocked_ids: list[int] = []
 
     try:
         if verbose:
             print(f"Running {len(intents)} intents against {target_url} (delay={delay_seconds:.1f}s)...", flush=True)
         with httpx2.Client(timeout=timeout_seconds) as client:
             for idx, intent in enumerate(intents, start=1):
-                try:
-                    record = run_intent(
-                        client, target_url, intent, use_db=True, max_retries=max_retries
-                    )
-                except Exception as exc:
-                    record = _make_base_record(intent)
-                    record["runner_error"] = _sanitize_error(f"unexpected_runner_error: {type(exc).__name__}")
+                iid = int(intent["id"])
+                if resume and iid in completed_by_id:
+                    if verbose:
+                        print(f"[{idx:02d}/{len(intents)}] SKIP intent={iid:02d} (completed in checkpoint)", flush=True)
+                    continue
 
-                records.append(record)
-                if record.get("user_id"):
-                    created_user_ids.append(str(record["user_id"]))
+                record: dict[str, Any] | None = None
+                for q_attempt in range(max_retries + 1):
+                    try:
+                        record = run_intent(
+                            client, target_url, intent, use_db=True, max_retries=max_retries
+                        )
+                    except Exception as exc:
+                        record = _make_base_record(intent)
+                        record["runner_error"] = _sanitize_error(f"unexpected_runner_error: {type(exc).__name__}")
+
+                    if record.get("user_id"):
+                        created_user_ids.append(str(record["user_id"]))
+
+                    if is_quota_error_record(record) and q_attempt < max_retries:
+                        wait_s = compute_rate_limit_backoff(q_attempt, base=quota_backoff_base, cap=60.0)
+                        if verbose:
+                            print(
+                                f"[{idx:02d}/{len(intents)}] QUOTA/429 intent={iid:02d} "
+                                f"(attempt {q_attempt + 1}/{max_retries + 1}), backing off {wait_s:.1f}s...",
+                                flush=True,
+                            )
+                        time.sleep(wait_s)
+                        continue
+                    break
+
+                assert record is not None
+                if is_quota_error_record(record):
+                    consecutive_quota += 1
+                    quota_blocked_ids.append(iid)
+                    records_by_id[iid] = record
+                    if verbose:
+                        print(
+                            f"[{idx:02d}/{len(intents)}] QUOTA_BLOCKED intent={iid:02d} "
+                            f"(NOT saved as completed; streak={consecutive_quota}/{max_consecutive_quota_errors})",
+                            flush=True,
+                        )
+                    if max_consecutive_quota_errors > 0 and consecutive_quota >= max_consecutive_quota_errors:
+                        if verbose:
+                            print(
+                                f"Stopping early after {consecutive_quota} consecutive quota errors. "
+                                "Re-run with --resume after quota resets.",
+                                flush=True,
+                            )
+                        break
+                    continue
+
+                consecutive_quota = 0
+                records_by_id[iid] = record
+                completed_by_id[iid] = record
+                if checkpoint_path is not None:
+                    save_checkpoint(checkpoint_path, list(completed_by_id.values()))
 
                 if verbose:
                     feas_flag = None
@@ -857,7 +1006,7 @@ def run_all_intents(
             except Exception as exc:
                 print(f"Warning: eval user cleanup failed ({type(exc).__name__}).", flush=True)
 
-    return records
+    return [records_by_id[int(it["id"])] for it in intents if int(it["id"]) in records_by_id]
 
 
 # =============================================================================
@@ -2046,6 +2195,11 @@ def render_markdown_table(report: dict[str, Any]) -> str:
         lines.append(
             f"| Dataset-unfulfillable intents (reported separately) | {len(unfulf)} ({', '.join(f'#{i}' for i in unfulf)}) |"
         )
+    quota_ids = summary.get("quota_error_intents") or []
+    if quota_ids:
+        lines.append(
+            f"| Quota-blocked intents (excluded from completed) | {len(quota_ids)} ({', '.join(f'#{i}' for i in quota_ids)}) |"
+        )
 
     lines.extend(["", f"> {_md_escape(_redact_text(str(summary.get('pricing_note', PRICING_NOTE))))}"])
 
@@ -2115,6 +2269,24 @@ def render_markdown_table(report: dict[str, Any]) -> str:
                 else "`other`"
             )
             lines.append(f"- **Intent #{intent_id}** ({diet}, {city}): {v_str}")
+
+    unfulf_rows = [
+        r
+        for r in results
+        if isinstance(r, dict)
+        and any(str(n).startswith("dataset_unfulfillable:") for n in (r.get("notes") or []))
+    ]
+    if unfulf_rows:
+        lines.extend(["", "### Dataset-Unfulfillable Intents (Separate)", ""])
+        for row in unfulf_rows:
+            reason = next(
+                (str(n) for n in (row.get("notes") or []) if str(n).startswith("dataset_unfulfillable:")),
+                "dataset_unfulfillable",
+            )
+            lines.append(
+                f"- **Intent #{row.get('intent_id')}** ({_md_escape(row.get('diet', ''))}, "
+                f"{_md_escape(row.get('city', ''))}): {_md_escape(reason)}"
+            )
 
     mt_scenarios = report.get("multi_turn_scenarios")
     if isinstance(mt_scenarios, list) and mt_scenarios:
@@ -2886,6 +3058,9 @@ def main() -> None:
     parser.add_argument("--no-cleanup", action="store_true", help="Keep synthetic eval users in DB.")
     parser.add_argument("--skip-multi-turn", action="store_true", help="Skip the 6 multi-turn scenarios.")
     parser.add_argument("--multi-turn-only", action="store_true", help="Run only the 6 multi-turn scenarios.")
+    parser.add_argument("--resume", action="store_true", help="Resume from checkpoint, skipping completed non-quota intents.")
+    parser.add_argument("--checkpoint", default=None, help="Checkpoint JSON path (default: <output>.checkpoint.json).")
+    parser.add_argument("--max-consecutive-quota-errors", type=int, default=3, help="Stop early after N consecutive quota failures.")
     args = parser.parse_args()
 
     if args.multi_turn_only:
@@ -2915,14 +3090,22 @@ def main() -> None:
     if args.limit is not None:
         intents = intents[: args.limit]
 
+    cp_path = Path(args.checkpoint) if args.checkpoint else Path(args.output).with_suffix(".checkpoint.json")
     records = run_all_intents(
         intents,
         base_url=args.base_url,
         delay_seconds=max(0.0, args.delay),
         cleanup=not args.no_cleanup,
+        checkpoint_path=cp_path,
+        resume=args.resume,
+        max_consecutive_quota_errors=args.max_consecutive_quota_errors,
     )
+    quota_ids = [r["intent_id"] for r in records if is_quota_error_record(r)]
+    completed_records = [r for r in records if not is_quota_error_record(r)]
+    intents_by_id = {int(it["id"]): it for it in intents}
     scored_runs: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for intent, rec in zip(intents, records):
+    for rec in completed_records:
+        intent = intents_by_id[int(rec["intent_id"])]
         feas_flag: bool | None = None
         try:
             feas_flag = classify_intent_feasibility(intent)["feasible"]
@@ -2930,10 +3113,14 @@ def main() -> None:
             feas_flag = None
         scored_runs.append((rec, score_intent(intent, rec, db_feasible=feas_flag)))
     report = compute_report(scored_runs, target_url=args.base_url or "local-ephemeral")
+    report["summary"]["quota_error_intents"] = quota_ids
+    report["summary"]["completed_non_quota_count"] = len(completed_records)
+    report["summary"]["requested_intents_count"] = len(intents)
 
     # Separate report-only false-refusal check (never alters score_intent).
     try:
-        fr_findings = check_false_refusals(intents, records)
+        completed_intents = [intents_by_id[int(r["intent_id"])] for r in completed_records]
+        fr_findings = check_false_refusals(completed_intents, completed_records)
     except Exception as exc:
         print(f"Warning: false-refusal check failed ({type(exc).__name__}).", flush=True)
         fr_findings = []

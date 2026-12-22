@@ -555,6 +555,91 @@ def is_clear_no(text: str) -> bool:
     return bool(norm) and norm in _CLEAR_NO_PHRASES
 
 
+_VAGUE_REQUEST_EXACT = frozenset(
+    {
+        "something nice",
+        "something good",
+        "something tasty",
+        "something yummy",
+        "something",
+        "anything",
+        "anything good",
+        "anything nice",
+        "surprise me",
+        "recommend something",
+        "suggest something",
+        "food",
+        "lunch",
+        "dinner",
+        "breakfast",
+        "snacks",
+        "snack",
+        "im hungry",
+        "i am hungry",
+        "i'm hungry",
+        "hungry",
+        "get me food",
+        "order food",
+        "kuch accha",
+        "kuch achha",
+        "kuch khana",
+        "kuch khaana",
+        "kuch badhiya",
+        "kuch bhi",
+        "bhook lagi hai",
+        "bhookh lagi hai",
+    }
+)
+_CONTEXTLESS_CART_EDIT_PHRASES = frozenset(
+    {
+        "make it two",
+        "make it 2",
+        "make it three",
+        "make it 3",
+        "double it",
+        "remove that",
+        "remove it",
+        "delete that",
+        "delete it",
+        "swap it",
+        "swap that",
+        "change it",
+        "change that",
+    }
+)
+
+
+def is_vague_request(text: str, *, cart_empty: bool = True) -> bool:
+    """Return True when a request is deterministically too vague to search or mutate the cart."""
+    if not text or not isinstance(text, str):
+        return False
+    norm = _normalize_reply(text).replace("’", "'")
+    if not norm:
+        return False
+    if norm in _VAGUE_REQUEST_EXACT:
+        return True
+    if cart_empty and norm in _CONTEXTLESS_CART_EDIT_PHRASES:
+        return True
+    return False
+
+
+def clarifying_question_for(
+    text: str,
+    *,
+    hinglish: bool = False,
+    cart_empty: bool = True,
+) -> str:
+    """Return EXACTLY ONE clarifying question matching the user's language."""
+    norm = _normalize_reply(text).replace("’", "'")
+    if cart_empty and norm in _CONTEXTLESS_CART_EDIT_PHRASES:
+        if hinglish:
+            return "Aapka cart abhi khaali hai — aap kaunsa dish add karna chahte hain?"
+        return "Your cart is currently empty — which dish would you like to add?"
+    if hinglish:
+        return "Aapko kaunsa cuisine, spice level, ya budget pasand hoga?"
+    return "What cuisine, spice level, or budget are you in the mood for?"
+
+
 # --- Canonical provider-agnostic conversation & tool types ---
 
 
@@ -2519,6 +2604,61 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             )
             mcp_url = _mcp_url_provider()
             headers = {"Authorization": f"Bearer {raw_token}"}
+
+            # HARD CODE GATE: A vague request gets EXACTLY ONE clarifying question
+            # with zero tool calls, zero LLM calls, and zero cart changes.
+            if not has_pending:
+                try:
+                    pre_cart = await anyio.to_thread.run_sync(
+                        lambda: view_cart_for_user(
+                            current_user, now=get_now(), exclude_allergens=new_session_allergens
+                        )
+                    )
+                    cart_is_empty = not bool(pre_cart.items)
+                except Exception:
+                    cart_is_empty = True
+                if is_vague_request(user_message, cart_empty=cart_is_empty):
+                    q_msg = clarifying_question_for(
+                        user_message,
+                        hinglish=user_is_hinglish,
+                        cart_empty=cart_is_empty,
+                    )
+                    assistant_chunks.append(q_msg)
+                    yield _sse_event("text", {"delta": q_msg})
+                    latency_ms = int((time.perf_counter() - start_time) * 1000)
+                    await anyio.to_thread.run_sync(
+                        lambda: _save_message(
+                            conv_id,
+                            current_user.id,
+                            "assistant",
+                            {"text": q_msg},
+                            latency_ms=latency_ms,
+                            tool_calls_count=0,
+                            prompt_tokens=0,
+                            output_tokens=0,
+                            total_tokens=0,
+                            model="none",
+                            provider="none",
+                        )
+                    )
+                    yield _sse_event(
+                        "done",
+                        {
+                            "conversation_id": str(conv_id),
+                            "model": "none",
+                            "provider": "none",
+                            "llm_calls": 0,
+                            "latency_ms": latency_ms,
+                            "tool_calls_count": 0,
+                            "prompt_tokens": 0,
+                            "output_tokens": 0,
+                            "total_tokens": 0,
+                            "pending_confirmation": False,
+                            "pending_ack_required": False,
+                            "order_placed": False,
+                        },
+                    )
+                    return
 
             try:
                 async with httpx2.AsyncClient(headers=headers, timeout=60.0) as http_client:

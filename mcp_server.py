@@ -23,11 +23,13 @@ from datetime import datetime
 from typing import Any, Literal, NoReturn
 
 import anyio
+import mcp.types as types
 from fastapi import HTTPException
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import StrictInt
+from pydantic import BaseModel, Field, StrictInt
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -133,6 +135,30 @@ mcp_server = MCPServer(
 # Optional parameters where a client (e.g. Groq) sending explicit JSON null
 # should be stripped so the parameter falls back to its default. Required
 # parameters (dish_id, restaurant_id, confirmation_id, order_id) are NEVER stripped.
+class _HighValueOrderConfirm(BaseModel):
+    confirm: bool = Field(
+        description="Set to true ONLY if the human explicitly confirms placing this order at the exact total shown."
+    )
+
+
+def _client_supports_form_elicitation(ctx: Context | None) -> bool:
+    if ctx is None:
+        return False
+    try:
+        session = ctx.request_context.session
+        return bool(
+            session.check_client_capability(
+                types.ClientCapabilities(
+                    elicitation=types.ElicitationCapability(
+                        form=types.FormElicitationCapability()
+                    )
+                )
+            )
+        )
+    except Exception:
+        return False
+
+
 _OPTIONAL_NULLABLE_ARGS: dict[str, frozenset[str]] = {
     "search_restaurants": frozenset(
         {
@@ -153,8 +179,10 @@ _OPTIONAL_NULLABLE_ARGS: dict[str, frozenset[str]] = {
     "get_menu": frozenset(
         {"q", "veg", "max_price", "spice_min", "spice_max", "max_eta", "exclude_allergens"}
     ),
-    "add_to_cart": frozenset({"quantity", "exclude_allergens"}),
-    "preview_order": frozenset({"acknowledge_total"}),
+    "add_to_cart": frozenset({"quantity", "exclude_allergens", "max_total", "max_eta"}),
+    "view_cart": frozenset({"exclude_allergens", "max_total", "max_eta"}),
+    "preview_order": frozenset({"acknowledge_total", "exclude_allergens", "max_total", "max_eta"}),
+    "place_order": frozenset({"exclude_allergens", "max_total", "max_eta"}),
 }
 
 
@@ -292,14 +320,17 @@ async def get_menu(
     description=(
         "Set the exact quantity of a dish in the authenticated user's cart (for example, "
         "use quantity=2 for 'make it two'). Passing quantity=0 removes the dish from the "
-        "cart. Enforces diet, saved allergens, optional exclude_allergens, open-hours, and "
-        "single-restaurant-per-cart rules, and bumps cart version on every change."
+        "cart. Enforces diet, saved allergens, optional exclude_allergens (persisted on the "
+        "cart, tighten-only), optional max_total / max_eta limits (persisted, tighten-only), "
+        "open-hours, and single-restaurant-per-cart rules, and bumps cart version on every change."
     ),
 )
 async def add_to_cart(
     dish_id: str,
     quantity: StrictInt = 1,
     exclude_allergens: list[str] | None = None,
+    max_total: str | None = None,
+    max_eta: StrictInt | None = None,
 ) -> CartResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
@@ -312,19 +343,36 @@ async def add_to_cart(
             now=now,
             set_exact=True,
             exclude_allergens=exclude_allergens,
+            max_total=max_total,
+            max_eta=max_eta,
         )
     )
 
 
 @mcp_server.tool(
     name="view_cart",
-    description="Return the authenticated user's current cart, items, version, subtotal, and any warnings.",
+    description=(
+        "Return the authenticated user's current cart, items, version, subtotal, persisted "
+        "extra exclusions/limits, and any warnings. Optional exclude_allergens, max_total, "
+        "and max_eta tighten (never loosen) cart constraints and recheck every item."
+    ),
 )
-async def view_cart() -> CartResponse:
+async def view_cart(
+    exclude_allergens: list[str] | None = None,
+    max_total: str | None = None,
+    max_eta: StrictInt | None = None,
+) -> CartResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
     return await anyio.to_thread.run_sync(
-        lambda: _run_tool_sync(view_cart_for_user, user, now=now)
+        lambda: _run_tool_sync(
+            view_cart_for_user,
+            user,
+            now=now,
+            exclude_allergens=exclude_allergens,
+            max_total=max_total,
+            max_eta=max_eta,
+        )
     )
 
 
@@ -332,23 +380,71 @@ async def view_cart() -> CartResponse:
     name="preview_order",
     description=(
         "Preview the authenticated user's cart with exact total, ETA, delivery address, "
-        "and a 10-minute confirmation_id. Re-checks diet, allergens, and IST open hours. "
-        "If the total exceeds Rs 2,000 or the user's default budget, the first call returns "
-        "confirmation_id=null and human-oriented warnings. Only pass `acknowledge_total` "
-        "after the human user has explicitly confirmed the exact total in a subsequent turn."
+        "and a 10-minute confirmation_id. Re-checks diet, allergens (including persisted "
+        "cart exclusions), optional max_total / max_eta limits, and IST open hours. "
+        "If the total exceeds Rs 2,000 or the user's default budget: when the MCP client "
+        "supports elicitation, the server asks the human directly (declining blocks the order); "
+        "otherwise the first call returns confirmation_id=null and human-oriented warnings, and "
+        "`acknowledge_total` may only be passed after explicit human confirmation in a subsequent turn."
     ),
 )
-async def preview_order(acknowledge_total: str | None = None) -> OrderPreviewResponse:
+async def preview_order(
+    acknowledge_total: str | None = None,
+    exclude_allergens: list[str] | None = None,
+    max_total: str | None = None,
+    max_eta: StrictInt | None = None,
+    ctx: Context | None = None,
+) -> OrderPreviewResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
-    return await anyio.to_thread.run_sync(
+    supports_elicit = _client_supports_form_elicitation(ctx)
+
+    # When client supports elicitation, NEVER trust a model-supplied acknowledge_total.
+    first_ack = None if supports_elicit else acknowledge_total
+    preview_res = await anyio.to_thread.run_sync(
         lambda: _run_tool_sync(
             preview_order_for_user,
             user,
             now=now,
-            acknowledge_total=acknowledge_total,
+            acknowledge_total=first_ack,
+            exclude_allergens=exclude_allergens,
+            max_total=max_total,
+            max_eta=max_eta,
         )
     )
+
+    if supports_elicit and preview_res.requires_acknowledgement and ctx is not None:
+        warn_text = " ".join(preview_res.warnings)
+        elicit_msg = (
+            f"High-value or over-budget confirmation required: total Rs {preview_res.total_amount} "
+            f"(ETA ~{preview_res.eta_minutes} min) to {preview_res.delivery_address}. "
+            f"{warn_text} Confirm placing this order?"
+        )
+        elicit_res = await ctx.elicit(elicit_msg, _HighValueOrderConfirm)
+        confirmed = (
+            getattr(elicit_res, "action", None) == "accept"
+            and getattr(elicit_res, "data", None) is not None
+            and getattr(elicit_res.data, "confirm", False) is True
+        )
+        if not confirmed:
+            raise ToolError(
+                f"[acknowledgement_declined] User declined or cancelled confirmation for "
+                f"Rs {preview_res.total_amount}. Order was not placed."
+            )
+        exact_total = str(preview_res.total_amount)
+        return await anyio.to_thread.run_sync(
+            lambda: _run_tool_sync(
+                preview_order_for_user,
+                user,
+                now=now,
+                acknowledge_total=exact_total,
+                exclude_allergens=exclude_allergens,
+                max_total=max_total,
+                max_eta=max_eta,
+            )
+        )
+
+    return preview_res
 
 
 @mcp_server.tool(
@@ -356,10 +452,16 @@ async def preview_order(acknowledge_total: str | None = None) -> OrderPreviewRes
     description=(
         "Atomically place an order using a valid, unexpired, unused confirmation_id "
         "returned by preview_order for this user and current cart version. Re-checks diet, "
-        "allergens, open hours, and exact total. Never succeeds without a valid confirmation_id."
+        "allergens (including persisted cart exclusions), max_total / max_eta limits, open "
+        "hours, and exact total. Never succeeds without a valid confirmation_id."
     ),
 )
-async def place_order(confirmation_id: str) -> OrderResponse:
+async def place_order(
+    confirmation_id: str,
+    exclude_allergens: list[str] | None = None,
+    max_total: str | None = None,
+    max_eta: StrictInt | None = None,
+) -> OrderResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
     speedup: float = _speedup_provider()
@@ -370,6 +472,9 @@ async def place_order(confirmation_id: str) -> OrderResponse:
             confirmation_id,
             now=now,
             speedup=speedup,
+            exclude_allergens=exclude_allergens,
+            max_total=max_total,
+            max_eta=max_eta,
         )
     )
 

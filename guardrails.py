@@ -112,6 +112,30 @@ def merge_effective_diet(
     return base
 
 
+def tighten_max_decimal(
+    existing: Decimal | None,
+    requested: Decimal | None,
+) -> Decimal | None:
+    """Return the stricter (lower) max monetary limit; never loosen."""
+    if existing is None:
+        return requested
+    if requested is None:
+        return existing
+    return min(existing, requested)
+
+
+def tighten_max_int(
+    existing: int | None,
+    requested: int | None,
+) -> int | None:
+    """Return the stricter (lower) max integer limit (e.g. ETA minutes); never loosen."""
+    if existing is None:
+        return requested
+    if requested is None:
+        return existing
+    return min(existing, requested)
+
+
 def unsupported_user_allergens(user_allergens: list[str] | tuple[str, ...] | set[str]) -> list[str]:
     """Return sorted allergens from the user profile that are not tracked in menu data."""
     normalized = normalize_user_allergens(list(user_allergens))

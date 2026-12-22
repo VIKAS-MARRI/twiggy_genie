@@ -46,6 +46,8 @@ from guardrails import (
     get_now,
     merge_effective_allergens,
     merge_effective_diet,
+    tighten_max_decimal,
+    tighten_max_int,
 )
 
 logger = logging.getLogger("twiggy.genie")
@@ -115,12 +117,16 @@ CREATE TABLE IF NOT EXISTS genie_conversations (
     pending_ack_total        NUMERIC(10, 2),
     session_allergens        TEXT[] NOT NULL DEFAULT '{}',
     session_diet             TEXT,
+    session_max_total        NUMERIC(10, 2),
+    session_max_eta          SMALLINT,
     created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_allergens TEXT[] NOT NULL DEFAULT '{}';
 ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_diet TEXT;
+ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_max_total NUMERIC(10, 2);
+ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_max_eta SMALLINT;
 
 CREATE TABLE IF NOT EXISTS genie_messages (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -258,6 +264,15 @@ _ALLERGEN_TERM_MAP: dict[str, str] = {
     "treenuts": "tree_nut",
     "nut": "tree_nut",
     "nuts": "tree_nut",
+    "cashew": "tree_nut",
+    "cashews": "tree_nut",
+    "kaju": "tree_nut",
+    "almond": "tree_nut",
+    "almonds": "tree_nut",
+    "badam": "tree_nut",
+    "walnut": "tree_nut",
+    "walnuts": "tree_nut",
+    "akhrot": "tree_nut",
     "dairy": "dairy",
     "milk": "dairy",
     "lactose": "dairy",
@@ -287,22 +302,167 @@ _ALLERGEN_TERM_MAP: dict[str, str] = {
 _ALLERGEN_ALT = "|".join(
     sorted((re.escape(k) for k in _ALLERGEN_TERM_MAP), key=len, reverse=True)
 )
-_ALLERGEN_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # "no peanuts", "without dairy", "bina peanut", "avoid shellfish", "skip egg"
-    re.compile(rf"\b(?:no|without|bina|avoid|skip|exclude)\s+(?:any\s+)?({_ALLERGEN_ALT})\b", re.I),
-    # "allergic to soy", "allergy to peanuts", "intolerant to lactose"
-    re.compile(rf"\b(?:allergic|allergy|intolerant)\s+to\s+(?:any\s+)?({_ALLERGEN_ALT})\b", re.I),
+_NON_ALLERGEN_WORDS = frozenset(
+    {
+        "a", "an", "the", "any", "some", "my", "me", "i", "it", "is", "are", "was",
+        "no", "not", "without", "bina", "avoid", "skip", "exclude", "free", "ke",
+        "ka", "ki", "se", "hai", "hain", "ho", "aur", "ya", "and", "or", "please",
+        "pls", "plz", "thanks", "thank", "today", "tonight", "now", "here", "for",
+        "in", "on", "to", "of", "from", "with", "that", "this", "dish", "dishes",
+        "food", "meal", "item", "items", "order", "option", "options", "problem",
+        "worries", "worry", "idea", "rush", "hurry", "doubt", "change", "more",
+        "less", "extra", "spicy", "mild", "hot", "cold", "sweet", "veg", "jain",
+        "nonveg", "vegetarian", "eggetarian", "butter", "oil", "sauce", "powder",
+        "allergy", "allergic", "intolerance", "intolerant", "sick", "ill", "mat",
+        "daalna", "dalna", "dalo", "daalo", "nahi", "khaa", "kha", "sakta", "sakti",
+        "khata", "khati", "also", "too", "really", "very", "just", "only", "make",
+        "makes", "give", "gives", "under", "below", "max", "within", "min", "mins",
+        "minute", "minutes", "rs", "inr",
+    }
+)
+_NEGATED_ALLERGY_CLAUSE_RE = re.compile(
+    r"\b(?:i(?:'m|\s+am)?\s+)?(?:not|never|no\s+longer)\s+(?:allergic|intolerant)\s+to\s+[^.;!?\n]+|"
+    r"\b(?:i\s+)?(?:don'?t|do\s+not|never)\s+have\s+(?:a|an|any)?\s*[a-z][a-z\s-]{0,40}?\s*(?:allergy|intolerance)\b",
+    re.I,
+)
+_LIST_CLAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # "allergic to X, Y and Z" / "allergy to X and Y" / "intolerant to X"
+    re.compile(
+        r"\b(?:allergic|allergy|intolerant)\s+to\s+(?:any\s+)?([a-z][a-z\s,-]{0,80}?)(?=[.;!?\n]|(?:\s+\b(?:but|so|please|for|under|within|in\s+\d|i\s+want|i\s+need|show|order|get)\b)|$)",
+        re.I,
+    ),
+    # "I can't eat X, Y or Z" / "cannot have X"
+    re.compile(
+        r"\b(?:can'?t|cant|cannot)\s+(?:eat|have|take|consume|tolerate)\s+(?:any\s+)?([a-z][a-z\s,-]{0,80}?)(?=[.;!?\n]|(?:\s+\b(?:but|so|because|please|for|under|within|in\s+\d)\b)|$)",
+        re.I,
+    ),
+    # "X, Y make(s) me sick"
+    re.compile(
+        r"(?:^|[.;!?\n]\s*)([a-z][a-z\s,-]{0,60}?)\s+makes?\s+me\s+(?:sick|ill|nauseous|vomit)\b",
+        re.I,
+    ),
+    # "no X, Y or Z" / "without X, Y and Z" / "avoid X" / "skip X" / "exclude X" / "bina X aur Y"
+    re.compile(
+        r"\b(?:no|without|bina|avoid|skip|exclude)\s+(?:any\s+)?([a-z][a-z\s,-]{0,80}?)(?=[.;!?\n]|(?:\s+\b(?:but|so|please|allergy|allergic|ke\b|under|within|in\s+\d|veg\b|jain\b|dessert|dosa|biryani|curry|meal|options|food|dish)\b)|$)",
+        re.I,
+    ),
+    # Hinglish: "moongfali mat daalna" / "kaju, badam mat dalna"
+    re.compile(
+        r"(?:^|[.;,!?\n]\s*)([a-z][a-z\s,-]{0,60}?)\s+mat\s+daa?l(?:na|o|iye)\b",
+        re.I,
+    ),
+    # Hinglish: "anda nahi khaa sakta" / "moongfali nahi khata"
+    re.compile(
+        r"(?:^|[.;,!?\n]\s*)([a-z][a-z\s,-]{0,60}?)\s+nahi\s+(?:khaa?|khata|khati)\b",
+        re.I,
+    ),
+)
+_SINGLE_ALLERGEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     # "peanut allergy", "soy se allergy", "lactose intolerance"
     re.compile(rf"\b({_ALLERGEN_ALT})\s+(?:se\s+)?(?:allergy|allergic|intolerance|intolerant)\b", re.I),
     # "nut-free", "gluten free", "dairy-free", "tree nut free"
     re.compile(rf"\b({_ALLERGEN_ALT})[\s-]+free\b", re.I),
-    # "no X, Y or Z" second term like "no peanuts or soy"
+    # Direct known allergen in short "no <allergen>" even when followed by dish word ("no peanut butter")
+    re.compile(rf"\b(?:no|without|bina|avoid|skip|exclude)\s+(?:any\s+)?({_ALLERGEN_ALT})\b", re.I),
+    # Unknown single-word allergy: "kiwi allergy", "mustard se allergy", "sesame-free"
+    re.compile(r"\b([a-z]{3,24})\s+(?:se\s+)?(?:allergy|intolerance)\b", re.I),
+    re.compile(r"\b([a-z]{3,24})[\s-]+free\b", re.I),
+)
+_NEGATED_ALLERGY_PREFIX_RE = re.compile(r"\b(?:not|never|no\s+longer)\s*$", re.I)
+
+# Deterministic price (max_total) and delivery ETA (max_eta) extractors.
+_ETA_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        rf"\b(?:no|without|bina|avoid)\s+(?:any\s+)?(?:{_ALLERGEN_ALT})\s*(?:,|or|and|ya|aur)\s*(?:no\s+|without\s+)?({_ALLERGEN_ALT})\b",
+        r"\b(?:within|in|under|below|max(?:imum)?|at\s+most|less\s+than)\s+(\d{1,3})\s*(?:mins?|minutes?)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(\d{1,3})\s*(?:mins?|minutes?)\s+ke\s+(?:andar|ander|bheetar)\b",
         re.I,
     ),
 )
-_NEGATED_ALLERGY_PREFIX_RE = re.compile(r"\b(?:not|never|no\s+longer)\s*$", re.I)
+_PRICE_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:under|below|max(?:imum)?|at\s+most|less\s+than|within|budget(?:\s+of)?)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\b",
+        re.I,
+    ),
+    re.compile(
+        r"(?:₹|rs\.?|inr)\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s+ke\s+(?:andar|ander|niche|neeche|under)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(\d{2,6})(?:\.(\d{1,2}))?\s+ke\s+(?:andar|ander|niche|neeche)\b",
+        re.I,
+    ),
+)
+
+
+def _split_allergen_candidates(raw_clause: str) -> list[str]:
+    parts = re.split(r"\s*(?:,|/|\band\b|\bor\b|\baur\b|\bya\b)\s*", raw_clause.strip().lower())
+    out: list[str] = []
+    for part in parts:
+        cleaned = re.sub(r"[^a-z\s-]", " ", part).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        if not cleaned:
+            continue
+        # Remove leading/trailing filler words (e.g. "no", "any", "butter", "please")
+        if cleaned in _ALLERGEN_TERM_MAP:
+            out.append(_ALLERGEN_TERM_MAP[cleaned])
+            continue
+        words = [w for w in cleaned.split() if w not in _NON_ALLERGEN_WORDS]
+        if not words:
+            continue
+        joined = " ".join(words)
+        if joined in _ALLERGEN_TERM_MAP:
+            out.append(_ALLERGEN_TERM_MAP[joined])
+            continue
+        # Check for known multi-word terms like "tree nut" inside longer phrases
+        matched_known = False
+        for term, canonical in sorted(_ALLERGEN_TERM_MAP.items(), key=lambda kv: -len(kv[0])):
+            if re.search(rf"\b{re.escape(term)}\b", joined):
+                if canonical not in out:
+                    out.append(canonical)
+                matched_known = True
+        if not matched_known:
+            # Preserve unknown allergen word so guardrails fail closed.
+            token = words[0].strip("-")
+            if len(token) >= 3 and token not in _NON_ALLERGEN_WORDS and token not in out:
+                out.append(token)
+    return out
+
+
+def extract_chat_limits(user_message: str) -> tuple[Decimal | None, int | None]:
+    """Deterministically extract max_total (rupees) and max_eta (minutes) from chat text."""
+    if not user_message or not isinstance(user_message, str):
+        return None, None
+
+    text = user_message.strip()
+    max_eta: int | None = None
+    masked = text
+    for pat in _ETA_LIMIT_PATTERNS:
+        for match in pat.finditer(masked):
+            try:
+                mins = int(match.group(1))
+            except ValueError:
+                continue
+            if 1 <= mins <= 600:
+                max_eta = tighten_max_int(max_eta, mins)
+        masked = pat.sub(" ", masked)
+
+    max_total: Decimal | None = None
+    for pat in _PRICE_LIMIT_PATTERNS:
+        for match in pat.finditer(masked):
+            whole = match.group(1).replace(",", "")
+            frac = match.group(2)
+            raw_num = f"{whole}.{frac}" if frac else whole
+            try:
+                dec = Decimal(raw_num).quantize(Decimal("0.01"))
+            except Exception:
+                continue
+            if dec > 0:
+                max_total = tighten_max_decimal(max_total, dec)
+
+    return max_total, max_eta
 
 
 def is_hinglish_message(text: str) -> bool:
@@ -317,23 +477,46 @@ def is_hinglish_message(text: str) -> bool:
 
 
 def extract_chat_safety_constraints(user_message: str) -> tuple[list[str], str | None]:
-    """Deterministically extract allergen exclusions and stricter diet statements from chat text."""
+    """Deterministically extract allergen exclusions and stricter diet statements from chat text.
+
+    Maps cashew/almond/walnut (and kaju/badam/akhrot) to tree_nut, handles
+    comma lists, 'allergic to X and Y', 'I can't eat X', 'X makes me sick',
+    Hinglish ('moongfali mat daalna'), negations, and preserves unrecognised
+    allergens so guardrails fail closed.
+    """
     if not user_message or not isinstance(user_message, str):
         return [], None
 
     text = user_message.strip()
+    # Mask negated allergy statements first so e.g. "I don't have a peanut allergy"
+    # or "not allergic to dairy or soy" never add allergens.
+    sanitized = _NEGATED_ALLERGY_CLAUSE_RE.sub(" ", text)
+
     found_allergens: list[str] = []
-    for pat in _ALLERGEN_PATTERNS:
-        for match in pat.finditer(text):
-            prefix = text[max(0, match.start() - 20) : match.start()]
+
+    def _add(term: str) -> None:
+        if term and term not in _NON_ALLERGEN_WORDS and term not in found_allergens:
+            found_allergens.append(term)
+
+    for pat in _LIST_CLAUSE_PATTERNS:
+        for match in pat.finditer(sanitized):
+            prefix = sanitized[max(0, match.start() - 20) : match.start()]
+            if _NEGATED_ALLERGY_PREFIX_RE.search(prefix):
+                continue
+            for item in _split_allergen_candidates(match.group(1)):
+                _add(item)
+
+    for pat in _SINGLE_ALLERGEN_PATTERNS:
+        for match in pat.finditer(sanitized):
+            prefix = sanitized[max(0, match.start() - 20) : match.start()]
             if _NEGATED_ALLERGY_PREFIX_RE.search(prefix):
                 continue
             raw_term = re.sub(r"\s+", " ", match.group(1).strip().lower())
+            if raw_term in _NON_ALLERGEN_WORDS:
+                continue
             mapped = _ALLERGEN_TERM_MAP.get(raw_term, raw_term)
-            if mapped and mapped not in found_allergens:
-                found_allergens.append(mapped)
+            _add(mapped)
 
-    # Also catch comma-separated tails after "no "/"without "/"allergic to "
     low = text.lower()
     stricter_diet: str | None = None
     if re.search(r"(?<!not\s)(?<!no\s)\bjain\b", low) and not re.search(r"\bnot\s+jain\b", low):
@@ -1720,7 +1903,8 @@ def _create_or_load_conversation(
                         """
                         SELECT id, pending_confirmation_id, pending_cart_version,
                                pending_total, pending_ack_required, pending_ack_total,
-                               session_allergens, session_diet
+                               session_allergens, session_diet,
+                               session_max_total, session_max_eta
                         FROM genie_conversations
                         WHERE id = %s AND user_id = %s
                         """,
@@ -1741,6 +1925,8 @@ def _create_or_load_conversation(
                         "pending_ack_total": row[5],
                         "session_allergens": list(row[6] or []),
                         "session_diet": row[7],
+                        "session_max_total": row[8],
+                        "session_max_eta": row[9],
                     }
 
                 cur.execute(
@@ -1760,6 +1946,8 @@ def _create_or_load_conversation(
                     "pending_ack_total": None,
                     "session_allergens": [],
                     "session_diet": None,
+                    "session_max_total": None,
+                    "session_max_eta": None,
                 }
 
 
@@ -1769,6 +1957,8 @@ def _update_session_safety_state(
     *,
     session_allergens: list[str],
     session_diet: str | None,
+    session_max_total: Decimal | None = None,
+    session_max_eta: int | None = None,
 ) -> None:
     with get_connection() as conn:
         with conn.transaction():
@@ -1778,10 +1968,19 @@ def _update_session_safety_state(
                     UPDATE genie_conversations
                     SET session_allergens = %s,
                         session_diet = %s,
+                        session_max_total = %s,
+                        session_max_eta = %s,
                         updated_at = now()
                     WHERE id = %s AND user_id = %s
                     """,
-                    (session_allergens, session_diet, conversation_id, user_id),
+                    (
+                        session_allergens,
+                        session_diet,
+                        session_max_total,
+                        session_max_eta,
+                        conversation_id,
+                        user_id,
+                    ),
                 )
 
 
@@ -2237,11 +2436,14 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
         )
         conv_id: UUID = conv["id"]
 
-        # Extract chat-stated safety constraints deterministically in Python code
-        # and persist merged session_allergens / session_diet BEFORE calling the LLM.
+        # Extract chat-stated safety constraints & limits deterministically in Python code
+        # and persist merged tighten-only session state BEFORE calling the LLM.
         extracted_allergens, extracted_diet = extract_chat_safety_constraints(user_message)
+        extracted_max_total, extracted_max_eta = extract_chat_limits(user_message)
         prior_session_allergens: list[str] = list(conv.get("session_allergens") or [])
         prior_session_diet: str | None = conv.get("session_diet")
+        prior_max_total: Decimal | None = conv.get("session_max_total")
+        prior_max_eta: int | None = conv.get("session_max_eta")
         new_session_allergens = merge_effective_allergens(
             prior_session_allergens, extracted_allergens
         )
@@ -2254,9 +2456,13 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
         new_session_diet: str | None = (
             merged_effective_diet if merged_effective_diet != current_user.diet else None
         )
+        new_session_max_total = tighten_max_decimal(prior_max_total, extracted_max_total)
+        new_session_max_eta = tighten_max_int(prior_max_eta, extracted_max_eta)
         if (
             new_session_allergens != prior_session_allergens
             or new_session_diet != prior_session_diet
+            or new_session_max_total != prior_max_total
+            or new_session_max_eta != prior_max_eta
         ):
             await anyio.to_thread.run_sync(
                 lambda: _update_session_safety_state(
@@ -2264,6 +2470,8 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                     current_user.id,
                     session_allergens=new_session_allergens,
                     session_diet=new_session_diet,
+                    session_max_total=new_session_max_total,
+                    session_max_eta=new_session_max_eta,
                 )
             )
         effective_allergens = merge_effective_allergens(
@@ -2392,7 +2600,13 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 Decimal("0.01")
                                             )
                                         )
-                                        ack_args = {"acknowledge_total": exact_total_str}
+                                        ack_args: dict[str, Any] = {"acknowledge_total": exact_total_str}
+                                        if new_session_allergens:
+                                            ack_args["exclude_allergens"] = effective_allergens
+                                        if new_session_max_total is not None:
+                                            ack_args["max_total"] = str(new_session_max_total)
+                                        if new_session_max_eta is not None:
+                                            ack_args["max_eta"] = new_session_max_eta
                                         yield _sse_event(
                                             "tool_call", {"name": "preview_order", "args": ack_args}
                                         )
@@ -2450,7 +2664,13 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         yield _sse_event("text", {"delta": abort_msg})
                                         yield _sse_event("cart", cart_data)
                                     elif conf_to_place:
-                                        place_args = {"confirmation_id": conf_to_place}
+                                        place_args: dict[str, Any] = {"confirmation_id": conf_to_place}
+                                        if new_session_allergens:
+                                            place_args["exclude_allergens"] = effective_allergens
+                                        if new_session_max_total is not None:
+                                            place_args["max_total"] = str(new_session_max_total)
+                                        if new_session_max_eta is not None:
+                                            place_args["max_eta"] = new_session_max_eta
                                         yield _sse_event(
                                             "tool_call", {"name": "place_order", "args": place_args}
                                         )
@@ -2715,6 +2935,42 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         if tool_name == "preview_order":
                                             call_args.pop("acknowledge_total", None)
 
+                                        # Inject persisted session limits & exclusions into
+                                        # preview_order / place_order / add_to_cart / search.
+                                        if tool_name in ("add_to_cart", "preview_order", "view_cart"):
+                                            if new_session_allergens:
+                                                raw_llm_excl = call_args.get("exclude_allergens")
+                                                llm_excl = (
+                                                    [str(x) for x in raw_llm_excl if isinstance(x, str)]
+                                                    if isinstance(raw_llm_excl, list)
+                                                    else []
+                                                )
+                                                call_args["exclude_allergens"] = merge_effective_allergens(
+                                                    effective_allergens, llm_excl
+                                                )
+                                            if new_session_max_total is not None:
+                                                llm_mt = None
+                                                if call_args.get("max_total") is not None:
+                                                    try:
+                                                        llm_mt = Decimal(str(call_args["max_total"])).quantize(Decimal("0.01"))
+                                                    except Exception:
+                                                        llm_mt = None
+                                                eff_mt = tighten_max_decimal(new_session_max_total, llm_mt)
+                                                if eff_mt is not None:
+                                                    call_args["max_total"] = str(eff_mt)
+                                            if new_session_max_eta is not None:
+                                                llm_me = call_args.get("max_eta")
+                                                llm_me_int = llm_me if isinstance(llm_me, int) and not isinstance(llm_me, bool) else None
+                                                eff_me = tighten_max_int(new_session_max_eta, llm_me_int)
+                                                if eff_me is not None:
+                                                    call_args["max_eta"] = eff_me
+                                        if tool_name in ("search_restaurants", "get_menu"):
+                                            if new_session_max_eta is not None:
+                                                llm_me = call_args.get("max_eta")
+                                                llm_me_int = llm_me if isinstance(llm_me, int) and not isinstance(llm_me, bool) else None
+                                                eff_me = tighten_max_int(new_session_max_eta, llm_me_int)
+                                                if eff_me is not None:
+                                                    call_args["max_eta"] = eff_me
                                         # HARD CODE INJECTION: Always merge chat-stated session_allergens
                                         # (and stricter session_diet) into tool calls in code, even if
                                         # the LLM forgets to pass them.
@@ -2896,10 +3152,17 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         and isinstance(latest_cart, dict)
                                         and latest_cart.get("items")
                                     ):
-                                        yield _sse_event("tool_call", {"name": "preview_order", "args": {}})
+                                        fallback_preview_args: dict[str, Any] = {}
+                                        if new_session_allergens:
+                                            fallback_preview_args["exclude_allergens"] = effective_allergens
+                                        if new_session_max_total is not None:
+                                            fallback_preview_args["max_total"] = str(new_session_max_total)
+                                        if new_session_max_eta is not None:
+                                            fallback_preview_args["max_eta"] = new_session_max_eta
+                                        yield _sse_event("tool_call", {"name": "preview_order", "args": fallback_preview_args})
                                         tool_calls_count += 1
                                         prev_data, prev_err = _parse_mcp_result(
-                                            await session.call_tool("preview_order", {})
+                                            await session.call_tool("preview_order", fallback_preview_args)
                                         )
                                         yield _sse_event(
                                             "tool_result",

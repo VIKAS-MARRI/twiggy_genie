@@ -38,6 +38,8 @@ ALLERGEN_ALIASES: dict[str, str] = {
     "peanuts": "peanut",
     "groundnut": "peanut",
     "groundnuts": "peanut",
+    "moongfali": "peanut",
+    "mungfali": "peanut",
     "shellfish": "shellfish",
     "crustacean": "shellfish",
     "crustaceans": "shellfish",
@@ -58,6 +60,15 @@ ALLERGEN_ALIASES: dict[str, str] = {
     "tree-nuts": "tree_nut",
     "treenut": "tree_nut",
     "treenuts": "tree_nut",
+    "cashew": "tree_nut",
+    "cashews": "tree_nut",
+    "kaju": "tree_nut",
+    "almond": "tree_nut",
+    "almonds": "tree_nut",
+    "badam": "tree_nut",
+    "walnut": "tree_nut",
+    "walnuts": "tree_nut",
+    "akhrot": "tree_nut",
 }
 
 VEG_TYPE_ALIASES: dict[str, str] = {

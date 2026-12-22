@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from sse_starlette.sse import EventSourceResponse
 
 from auth import CITY_CENTRES, UserProfile, validate_budget
+from commerce import _validate_max_eta, _validate_max_total, persist_cart_constraints
 from db import get_connection
 from guardrails import (
     calculate_travel_minutes,
@@ -40,6 +41,8 @@ from guardrails import (
     get_now,
     is_restaurant_open,
     merge_effective_allergens,
+    tighten_max_decimal,
+    tighten_max_int,
     to_ist,
 )
 
@@ -113,6 +116,8 @@ class OrderPreviewRequest(BaseModel):
 
     acknowledge_total: Any = None
     exclude_allergens: list[str] | None = None
+    max_total: Any = None
+    max_eta: int | None = None
 
     @field_validator("acknowledge_total", mode="before")
     @classmethod
@@ -126,12 +131,24 @@ class OrderPreviewRequest(BaseModel):
     def _clean_allergens(cls, v: Any) -> list[str] | None:
         return _validate_extra_allergens(v)
 
+    @field_validator("max_total", mode="before")
+    @classmethod
+    def _clean_max_total(cls, v: Any) -> Decimal | None:
+        return _validate_max_total(v)
+
+    @field_validator("max_eta", mode="before")
+    @classmethod
+    def _clean_max_eta(cls, v: Any) -> int | None:
+        return _validate_max_eta(v)
+
 
 class OrderPlaceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     confirmation_id: str
     exclude_allergens: list[str] | None = None
+    max_total: Any = None
+    max_eta: int | None = None
 
     @field_validator("confirmation_id", mode="before")
     @classmethod
@@ -144,6 +161,16 @@ class OrderPlaceRequest(BaseModel):
     @classmethod
     def _clean_allergens(cls, v: Any) -> list[str] | None:
         return _validate_extra_allergens(v)
+
+    @field_validator("max_total", mode="before")
+    @classmethod
+    def _clean_max_total(cls, v: Any) -> Decimal | None:
+        return _validate_max_total(v)
+
+    @field_validator("max_eta", mode="before")
+    @classmethod
+    def _clean_max_eta(cls, v: Any) -> int | None:
+        return _validate_max_eta(v)
 
 
 class OrderItemSummary(BaseModel):
@@ -467,23 +494,79 @@ def _acknowledgement_warnings(
     return over_high_value, over_budget, warnings
 
 
-def preview_order_for_user(
-    current_user: UserProfile,
-    *,
-    now: datetime,
-    acknowledge_total: Any = None,
-    exclude_allergens: list[str] | None = None,
-) -> OrderPreviewResponse:
-    """Shared order preview logic enforcing guardrails and exact-total acknowledgement."""
+def _enforce_order_limits(
+    total_amount: Decimal,
+    eta_minutes: int | None,
+    max_total: Decimal | None,
+    max_eta: int | None,
+) -> None:
+    if max_total is not None and total_amount > max_total:
+        raise _error(
+            status.HTTP_400_BAD_REQUEST,
+            "max_total_exceeded",
+            f"Order total Rs {total_amount} exceeds your max_total limit of Rs {max_total}.",
+        )
+    if max_eta is not None and (eta_minutes is None or eta_minutes > max_eta):
+        if eta_minutes is None:
+            raise _error(
+                status.HTTP_400_BAD_REQUEST,
+                "max_eta_exceeded",
+                f"Estimated delivery time cannot be verified against your max_eta limit of {max_eta} min.",
+            )
+        raise _error(
+            status.HTTP_400_BAD_REQUEST,
+            "max_eta_exceeded",
+            f"Estimated delivery time ({eta_minutes} min) exceeds your max_eta limit of {max_eta} min.",
+        )
+
+
+def _validate_constraints_inputs(
+    exclude_allergens: list[str] | None,
+    max_total: Any,
+    max_eta: int | None,
+) -> tuple[list[str] | None, Decimal | None, int | None]:
+    clean_excl: list[str] | None = None
     if exclude_allergens is not None:
         try:
-            exclude_allergens = _validate_extra_allergens(exclude_allergens)
+            clean_excl = _validate_extra_allergens(exclude_allergens)
         except ValueError as exc:
             raise _error(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "invalid_exclude_allergens",
                 str(exc),
             ) from None
+    try:
+        clean_total = _validate_max_total(max_total)
+    except ValueError as exc:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_max_total",
+            str(exc),
+        ) from None
+    try:
+        clean_eta = _validate_max_eta(max_eta)
+    except ValueError as exc:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_max_eta",
+            str(exc),
+        ) from None
+    return clean_excl, clean_total, clean_eta
+
+
+def preview_order_for_user(
+    current_user: UserProfile,
+    *,
+    now: datetime,
+    acknowledge_total: Any = None,
+    exclude_allergens: list[str] | None = None,
+    max_total: Any = None,
+    max_eta: int | None = None,
+) -> OrderPreviewResponse:
+    """Shared order preview logic enforcing guardrails, limits, and exact-total acknowledgement."""
+    exclude_allergens, max_total_dec, max_eta_val = _validate_constraints_inputs(
+        exclude_allergens, max_total, max_eta
+    )
     ack_total: Decimal | None = None
     if acknowledge_total is not None:
         try:
@@ -494,6 +577,15 @@ def preview_order_for_user(
                 "invalid_acknowledge_total",
                 str(exc),
             ) from None
+
+    # Persist any tightened constraints in their own transaction so they stick
+    # even if preview validation blocks the order.
+    cart_extra, eff_max_total, eff_max_eta = persist_cart_constraints(
+        current_user.id,
+        exclude_allergens=exclude_allergens,
+        max_total=max_total_dec,
+        max_eta=max_eta_val,
+    )
 
     if not current_user.delivery_address or not current_user.delivery_address.strip():
         raise _error(
@@ -507,7 +599,12 @@ def preview_order_for_user(
         with conn.transaction():
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, restaurant_id, version FROM carts WHERE user_id = %s FOR UPDATE",
+                    """
+                    SELECT id, restaurant_id, version, extra_allergens, max_total, max_eta
+                    FROM carts
+                    WHERE user_id = %s
+                    FOR UPDATE
+                    """,
                     (current_user.id,),
                 )
                 cart_row = cur.fetchone()
@@ -517,7 +614,13 @@ def preview_order_for_user(
                     "empty_cart",
                     "Your cart is empty.",
                 )
-            cart_id, rest_id, cart_version = cart_row
+            cart_id, rest_id, cart_version, db_extra, db_max_total, db_max_eta = cart_row
+            merged_excl = merge_effective_allergens(
+                list(db_extra or []),
+                merge_effective_allergens(cart_extra, exclude_allergens),
+            )
+            eff_max_total = tighten_max_decimal(db_max_total, eff_max_total)
+            eff_max_eta = tighten_max_int(db_max_eta, eff_max_eta)
 
             (
                 items,
@@ -531,8 +634,10 @@ def preview_order_for_user(
                 cart_id,
                 current_user,
                 now,
-                exclude_allergens=exclude_allergens,
+                exclude_allergens=merged_excl,
             )
+
+            _enforce_order_limits(total_amount, eta_minutes, eff_max_total, eff_max_eta)
 
             over_high_value, over_budget, warnings = _acknowledgement_warnings(
                 total_amount, current_user.default_budget
@@ -637,17 +742,13 @@ def place_order_for_user(
     now: datetime,
     speedup: float,
     exclude_allergens: list[str] | None = None,
+    max_total: Any = None,
+    max_eta: int | None = None,
 ) -> OrderResponse:
     """Shared atomic order placement requiring a valid, unexpired, single-use confirmation."""
-    if exclude_allergens is not None:
-        try:
-            exclude_allergens = _validate_extra_allergens(exclude_allergens)
-        except ValueError as exc:
-            raise _error(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                "invalid_exclude_allergens",
-                str(exc),
-            ) from None
+    exclude_allergens, max_total_dec, max_eta_val = _validate_constraints_inputs(
+        exclude_allergens, max_total, max_eta
+    )
     if not isinstance(confirmation_id, str) or not confirmation_id.strip():
         raise _error(
             status.HTTP_400_BAD_REQUEST,
@@ -656,6 +757,14 @@ def place_order_for_user(
         )
     conf_uuid = _parse_confirmation_uuid(confirmation_id.strip())
     now_ist = to_ist(now)
+
+    # Persist tightened constraints immediately so they stick even if place fails.
+    cart_extra, eff_max_total, eff_max_eta = persist_cart_constraints(
+        current_user.id,
+        exclude_allergens=exclude_allergens,
+        max_total=max_total_dec,
+        max_eta=max_eta_val,
+    )
 
     try:
         with get_connection() as conn:
@@ -719,7 +828,12 @@ def place_order_for_user(
 
                 with conn.cursor() as cur:
                     cur.execute(
-                        "SELECT id, restaurant_id, version FROM carts WHERE user_id = %s FOR UPDATE",
+                        """
+                        SELECT id, restaurant_id, version, extra_allergens, max_total, max_eta
+                        FROM carts
+                        WHERE user_id = %s
+                        FOR UPDATE
+                        """,
                         (current_user.id,),
                     )
                     cart_row = cur.fetchone()
@@ -730,13 +844,20 @@ def place_order_for_user(
                         "cart_changed",
                         "Your cart no longer matches this preview. Please preview again.",
                     )
-                cart_id, cart_rest_id, cart_version = cart_row
+                cart_id, cart_rest_id, cart_version, db_extra, db_max_total, db_max_eta = cart_row
                 if cart_version != c_cart_version or cart_rest_id != c_rest_id:
                     raise _error(
                         status.HTTP_409_CONFLICT,
                         "cart_changed",
                         "Your cart changed after preview. Please preview the order again.",
                     )
+
+                merged_excl = merge_effective_allergens(
+                    list(db_extra or []),
+                    merge_effective_allergens(cart_extra, exclude_allergens),
+                )
+                eff_max_total = tighten_max_decimal(db_max_total, eff_max_total)
+                eff_max_eta = tighten_max_int(db_max_eta, eff_max_eta)
 
                 (
                     items,
@@ -750,8 +871,10 @@ def place_order_for_user(
                     cart_id,
                     current_user,
                     now_ist,
-                    exclude_allergens=exclude_allergens,
+                    exclude_allergens=merged_excl,
                 )
+
+                _enforce_order_limits(total_amount, live_eta, eff_max_total, eff_max_eta)
 
                 if total_amount != c_total.quantize(Decimal("0.01")):
                     raise _error(
@@ -934,11 +1057,15 @@ def register_order_routes(get_current_user_dep: Any) -> APIRouter:
     ) -> OrderPreviewResponse:
         ack_total = payload.acknowledge_total if payload is not None else None
         extra_allergens = payload.exclude_allergens if payload is not None else None
+        max_total = payload.max_total if payload is not None else None
+        max_eta = payload.max_eta if payload is not None else None
         return preview_order_for_user(
             current_user,
             now=now,
             acknowledge_total=ack_total,
             exclude_allergens=extra_allergens,
+            max_total=max_total,
+            max_eta=max_eta,
         )
 
     @router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
@@ -954,6 +1081,8 @@ def register_order_routes(get_current_user_dep: Any) -> APIRouter:
             now=now,
             speedup=speedup,
             exclude_allergens=payload.exclude_allergens,
+            max_total=payload.max_total,
+            max_eta=payload.max_eta,
         )
 
     @router.get("", response_model=list[OrderResponse])

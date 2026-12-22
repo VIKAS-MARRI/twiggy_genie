@@ -32,6 +32,8 @@ from guardrails import (
     get_now,
     is_restaurant_open,
     merge_effective_allergens,
+    tighten_max_decimal,
+    tighten_max_int,
 )
 
 ALLOWED_VEG_FILTERS = frozenset({"veg", "jain", "egg", "eggetarian", "nonveg"})
@@ -216,12 +218,124 @@ def _normalize_cuisine_filter(raw: str | None) -> str | None:
     return raw.strip()
 
 
+CART_CONSTRAINT_MIGRATION_SQL = """
+ALTER TABLE carts ADD COLUMN IF NOT EXISTS extra_allergens TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE carts ADD COLUMN IF NOT EXISTS max_total NUMERIC(10, 2);
+ALTER TABLE carts ADD COLUMN IF NOT EXISTS max_eta SMALLINT;
+"""
+
+
+def ensure_cart_constraint_columns() -> None:
+    """Idempotently ensure carts constraint columns exist on existing databases."""
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(CART_CONSTRAINT_MIGRATION_SQL)
+
+
+def _validate_max_total(v: Any) -> Decimal | None:
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        raise ValueError("max_total must be a positive number")
+    try:
+        dec = Decimal(str(v))
+    except InvalidOperation as exc:
+        raise ValueError("Invalid decimal for max_total") from exc
+    if not dec.is_finite() or dec <= 0:
+        raise ValueError("max_total must be a positive finite number")
+    return dec.quantize(Decimal("0.01"))
+
+
+def _validate_max_eta(v: Any) -> int | None:
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise ValueError("max_eta must be a positive integer")
+    if v <= 0 or v > 600:
+        raise ValueError("max_eta must be between 1 and 600 minutes")
+    return v
+
+
+def persist_cart_constraints(
+    user_id: UUID,
+    *,
+    exclude_allergens: list[str] | None = None,
+    max_total: Decimal | None = None,
+    max_eta: int | None = None,
+) -> tuple[list[str], Decimal | None, int | None]:
+    """Ensure cart row exists and persist tighten-only constraints in their own transaction.
+
+    Because this commits independently of downstream item checks, a safety
+    tightening (e.g. excluding 'peanut' or lowering max_total) sticks even if
+    an accompanying add_to_cart / preview_order / place_order is rejected.
+    """
+    has_updates = bool(exclude_allergens) or max_total is not None or max_eta is not None
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                if has_updates:
+                    cur.execute(
+                        """
+                        INSERT INTO carts (user_id, restaurant_id, version)
+                        VALUES (%s, NULL, 1)
+                        ON CONFLICT (user_id) DO NOTHING
+                        """,
+                        (user_id,),
+                    )
+                    cur.execute(
+                        """
+                        SELECT id, extra_allergens, max_total, max_eta
+                        FROM carts
+                        WHERE user_id = %s
+                        FOR UPDATE
+                        """,
+                        (user_id,),
+                    )
+                    cart_id, db_extra, db_max_total, db_max_eta = cur.fetchone()
+                    new_extra = merge_effective_allergens(list(db_extra or []), exclude_allergens)
+                    new_max_total = tighten_max_decimal(db_max_total, max_total)
+                    new_max_eta = tighten_max_int(db_max_eta, max_eta)
+                    if (
+                        new_extra != sorted(list(db_extra or []))
+                        or new_max_total != db_max_total
+                        or new_max_eta != db_max_eta
+                    ):
+                        cur.execute(
+                            """
+                            UPDATE carts
+                            SET extra_allergens = %s,
+                                max_total = %s,
+                                max_eta = %s,
+                                updated_at = now()
+                            WHERE id = %s
+                            """,
+                            (new_extra, new_max_total, new_max_eta, cart_id),
+                        )
+                    return new_extra, new_max_total, new_max_eta
+
+                cur.execute(
+                    """
+                    SELECT extra_allergens, max_total, max_eta
+                    FROM carts
+                    WHERE user_id = %s
+                    """,
+                    (user_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return [], None, None
+                return merge_effective_allergens(list(row[0] or []), []), row[1], row[2]
+
+
 class CartItemAddRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dish_id: str = Field(min_length=1, max_length=32)
     quantity: int = Field(default=1, ge=1, le=MAX_ITEM_QUANTITY)
     exclude_allergens: list[str] | None = None
+    max_total: Any = None
+    max_eta: int | None = None
 
     @field_validator("dish_id", mode="before")
     @classmethod
@@ -240,12 +354,24 @@ class CartItemAddRequest(BaseModel):
     def _clean_allergens(cls, v: Any) -> list[str] | None:
         return _validate_exclude_allergens(v)
 
+    @field_validator("max_total", mode="before")
+    @classmethod
+    def _clean_max_total(cls, v: Any) -> Decimal | None:
+        return _validate_max_total(v)
+
+    @field_validator("max_eta", mode="before")
+    @classmethod
+    def _clean_max_eta(cls, v: Any) -> int | None:
+        return _validate_max_eta(v)
+
 
 class CartItemUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     quantity: int = Field(ge=1, le=MAX_ITEM_QUANTITY)
     exclude_allergens: list[str] | None = None
+    max_total: Any = None
+    max_eta: int | None = None
 
     @field_validator("quantity", mode="before")
     @classmethod
@@ -256,6 +382,16 @@ class CartItemUpdateRequest(BaseModel):
     @classmethod
     def _clean_allergens(cls, v: Any) -> list[str] | None:
         return _validate_exclude_allergens(v)
+
+    @field_validator("max_total", mode="before")
+    @classmethod
+    def _clean_max_total(cls, v: Any) -> Decimal | None:
+        return _validate_max_total(v)
+
+    @field_validator("max_eta", mode="before")
+    @classmethod
+    def _clean_max_eta(cls, v: Any) -> int | None:
+        return _validate_max_eta(v)
 
 
 class CartItemResponse(BaseModel):
@@ -279,6 +415,9 @@ class CartResponse(BaseModel):
     version: int
     is_open_now: bool | None = None
     closed_reason: str | None = None
+    extra_allergens: list[str] = []
+    max_total: Decimal | None = None
+    max_eta: int | None = None
     items: list[CartItemResponse]
     subtotal: Decimal
     warnings: list[str]
@@ -362,13 +501,15 @@ def _build_cart_response(
     now: datetime,
     *,
     exclude_allergens: list[str] | None = None,
+    max_total: Decimal | None = None,
+    max_eta: int | None = None,
 ) -> CartResponse:
-    effective_allergens = merge_effective_allergens(user.allergens, exclude_allergens)
     with conn.cursor() as cur:
         cur.execute(
             """
             SELECT c.id, c.restaurant_id, c.version,
-                   r.name, r.is_open, r.opens_at, r.closes_at
+                   c.extra_allergens, c.max_total, c.max_eta,
+                   r.name, r.is_open, r.opens_at, r.closes_at, r.lat, r.lng
             FROM carts c
             LEFT JOIN restaurants r ON r.id = c.restaurant_id
             WHERE c.user_id = %s
@@ -383,12 +524,32 @@ def _build_cart_response(
                 restaurant_id=None,
                 restaurant_name=None,
                 version=0,
+                extra_allergens=merge_effective_allergens([], exclude_allergens),
+                max_total=max_total,
+                max_eta=max_eta,
                 items=[],
                 subtotal=Decimal("0.00"),
                 warnings=[],
             )
 
-        cart_id, rest_id, version, rest_name, r_is_open, r_opens, r_closes = cart_row
+        (
+            cart_id,
+            rest_id,
+            version,
+            db_extra_allergens,
+            db_max_total,
+            db_max_eta,
+            rest_name,
+            r_is_open,
+            r_opens,
+            r_closes,
+            r_lat,
+            r_lng,
+        ) = cart_row
+        cart_extra = merge_effective_allergens(list(db_extra_allergens or []), exclude_allergens)
+        effective_allergens = merge_effective_allergens(user.allergens, cart_extra)
+        eff_max_total = tighten_max_decimal(db_max_total, max_total)
+        eff_max_eta = tighten_max_int(db_max_eta, max_eta)
         warnings: list[str] = []
         is_open_now: bool | None = None
         closed_reason: str | None = None
@@ -414,6 +575,7 @@ def _build_cart_response(
 
     items: list[CartItemResponse] = []
     subtotal = Decimal("0.00")
+    max_prep = 0
     for (
         dish_id,
         dish_name,
@@ -429,6 +591,8 @@ def _build_cart_response(
         unit_price = price.quantize(Decimal("0.01"))
         line_total = (unit_price * qty).quantize(Decimal("0.01"))
         subtotal += line_total
+        if prep_minutes > max_prep:
+            max_prep = prep_minutes
         safety = check_dish_safety(
             user.diet,
             effective_allergens,
@@ -455,6 +619,21 @@ def _build_cart_response(
             )
         )
 
+    subtotal_q = subtotal.quantize(Decimal("0.01"))
+    if eff_max_total is not None and subtotal_q > eff_max_total:
+        warnings.append(
+            f"Cart subtotal Rs {subtotal_q} exceeds your limit of Rs {eff_max_total}."
+        )
+    if eff_max_eta is not None and rest_id is not None and r_lat is not None and r_lng is not None and items:
+        coords = _user_coords(user)
+        if coords is not None:
+            _, travel_min = calculate_travel_minutes(r_lat, r_lng, coords[0], coords[1])
+            eta = max_prep + travel_min
+            if eta > eff_max_eta:
+                warnings.append(
+                    f"Estimated delivery time ({eta} min) exceeds your limit of {eff_max_eta} min."
+                )
+
     return CartResponse(
         cart_id=cart_id,
         restaurant_id=rest_id,
@@ -462,8 +641,11 @@ def _build_cart_response(
         version=version,
         is_open_now=is_open_now,
         closed_reason=closed_reason,
+        extra_allergens=cart_extra,
+        max_total=eff_max_total.quantize(Decimal("0.01")) if eff_max_total is not None else None,
+        max_eta=eff_max_eta,
         items=items,
-        subtotal=subtotal.quantize(Decimal("0.01")),
+        subtotal=subtotal_q,
         warnings=warnings,
     )
 
@@ -1061,10 +1243,49 @@ def view_cart_for_user(
     *,
     now: datetime,
     exclude_allergens: list[str] | None = None,
+    max_total: Any = None,
+    max_eta: int | None = None,
 ) -> CartResponse:
+    if exclude_allergens is not None:
+        try:
+            exclude_allergens = _validate_exclude_allergens(exclude_allergens)
+        except ValueError as exc:
+            raise _guardrail_error(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_exclude_allergens",
+                str(exc),
+            ) from exc
+    try:
+        max_total_dec = _validate_max_total(max_total)
+    except ValueError as exc:
+        raise _guardrail_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_max_total",
+            str(exc),
+        ) from exc
+    try:
+        max_eta_val = _validate_max_eta(max_eta)
+    except ValueError as exc:
+        raise _guardrail_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_max_eta",
+            str(exc),
+        ) from exc
+    if exclude_allergens or max_total_dec is not None or max_eta_val is not None:
+        persist_cart_constraints(
+            current_user.id,
+            exclude_allergens=exclude_allergens,
+            max_total=max_total_dec,
+            max_eta=max_eta_val,
+        )
     with get_connection() as conn:
         return _build_cart_response(
-            conn, current_user, now, exclude_allergens=exclude_allergens
+            conn,
+            current_user,
+            now,
+            exclude_allergens=exclude_allergens,
+            max_total=max_total_dec,
+            max_eta=max_eta_val,
         )
 
 
@@ -1076,6 +1297,8 @@ def add_or_set_cart_item_for_user(
     now: datetime,
     set_exact: bool = False,
     exclude_allergens: list[str] | None = None,
+    max_total: Any = None,
+    max_eta: int | None = None,
 ) -> CartResponse:
     """Add (delta) or set (exact) a dish quantity in the user's cart.
 
@@ -1104,7 +1327,32 @@ def add_or_set_cart_item_for_user(
                 "invalid_exclude_allergens",
                 str(exc),
             ) from exc
-    effective_allergens = merge_effective_allergens(current_user.allergens, exclude_allergens)
+    try:
+        max_total_dec = _validate_max_total(max_total)
+    except ValueError as exc:
+        raise _guardrail_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_max_total",
+            str(exc),
+        ) from exc
+    try:
+        max_eta_val = _validate_max_eta(max_eta)
+    except ValueError as exc:
+        raise _guardrail_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_max_eta",
+            str(exc),
+        ) from exc
+
+    # Persist tightened constraints immediately (own transaction) so they stick
+    # even if adding the requested dish fails a guardrail check.
+    cart_extra, eff_max_total, eff_max_eta = persist_cart_constraints(
+        current_user.id,
+        exclude_allergens=exclude_allergens,
+        max_total=max_total_dec,
+        max_eta=max_eta_val,
+    )
+    effective_allergens = merge_effective_allergens(current_user.allergens, cart_extra)
     if set_exact and quantity == 0:
         return remove_cart_item_for_user(current_user, target_dish_id, now=now)
 
@@ -1260,7 +1508,12 @@ def add_or_set_cart_item_for_user(
                     )
 
             return _build_cart_response(
-                conn, current_user, now, exclude_allergens=exclude_allergens
+                conn,
+                current_user,
+                now,
+                exclude_allergens=exclude_allergens,
+                max_total=eff_max_total,
+                max_eta=eff_max_eta,
             )
 
 
@@ -1326,7 +1579,10 @@ def remove_cart_item_for_user(
                     )
 
             return _build_cart_response(
-                conn, current_user, now, exclude_allergens=exclude_allergens
+                conn,
+                current_user,
+                now,
+                exclude_allergens=exclude_allergens,
             )
 
 
@@ -1414,6 +1670,8 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
             now=now,
             set_exact=False,
             exclude_allergens=payload.exclude_allergens,
+            max_total=payload.max_total,
+            max_eta=payload.max_eta,
         )
 
     @commerce_router.patch("/cart/items/{dish_id}", response_model=CartResponse)
@@ -1446,6 +1704,8 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
             now=now,
             set_exact=True,
             exclude_allergens=payload.exclude_allergens,
+            max_total=payload.max_total,
+            max_eta=payload.max_eta,
         )
 
     @commerce_router.delete("/cart/items/{dish_id}", response_model=CartResponse)

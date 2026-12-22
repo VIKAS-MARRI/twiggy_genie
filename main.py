@@ -50,7 +50,7 @@ from auth import (
     validate_password,
     verify_password,
 )
-from commerce import register_routes
+from commerce import ensure_cart_constraint_columns, register_routes
 from db import close_pool, get_connection
 from genie import ensure_genie_tables, register_genie_routes
 from mcp_server import create_mcp_route, mcp_lifespan
@@ -59,6 +59,7 @@ from orders import register_order_routes
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    ensure_cart_constraint_columns()
     ensure_genie_tables()
     try:
         async with mcp_lifespan():

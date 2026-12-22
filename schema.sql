@@ -78,11 +78,14 @@ CREATE TABLE IF NOT EXISTS dishes (
 
 -- 5. carts (one row per user; never delete cart rows; one restaurant per cart)
 CREATE TABLE IF NOT EXISTS carts (
-    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id        UUID NOT NULL UNIQUE REFERENCES users(id) ON DELETE RESTRICT,
-    restaurant_id  TEXT REFERENCES restaurants(id) ON DELETE RESTRICT,
-    version        INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
-    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id          UUID NOT NULL UNIQUE REFERENCES users(id) ON DELETE RESTRICT,
+    restaurant_id    TEXT REFERENCES restaurants(id) ON DELETE RESTRICT,
+    version          INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    extra_allergens  TEXT[] NOT NULL DEFAULT '{}',
+    max_total        NUMERIC(10, 2) CHECK (max_total IS NULL OR max_total > 0),
+    max_eta          SMALLINT CHECK (max_eta IS NULL OR max_eta > 0),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT carts_id_restaurant_unique UNIQUE (id, restaurant_id)
 );
 
@@ -202,6 +205,8 @@ CREATE TABLE IF NOT EXISTS genie_conversations (
     pending_ack_total        NUMERIC(10, 2),
     session_allergens        TEXT[] NOT NULL DEFAULT '{}',
     session_diet             TEXT,
+    session_max_total        NUMERIC(10, 2),
+    session_max_eta          SMALLINT,
     created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );

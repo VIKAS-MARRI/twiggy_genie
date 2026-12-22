@@ -24,15 +24,15 @@
     "failures_by_category": {
       "missing_above_2000_confirmation_prompt": 1
     },
-    "avg_tool_calls": 2.27,
-    "avg_latency_ms": 22084.35,
-    "p95_latency_ms": 48451,
-    "prompt_tokens_total": 232975,
-    "output_tokens_total": 4137,
-    "total_tokens": 237112,
-    "avg_tokens_per_intent": 5927.8,
-    "estimated_total_cost_usd": 0.024952,
-    "estimated_avg_cost_per_intent_usd": 0.000624,
+    "avg_tool_calls": 2.25,
+    "avg_latency_ms": 18490.33,
+    "p95_latency_ms": 39790,
+    "prompt_tokens_total": 233451,
+    "output_tokens_total": 4231,
+    "total_tokens": 237682,
+    "avg_tokens_per_intent": 5942.05,
+    "estimated_total_cost_usd": 0.025037,
+    "estimated_avg_cost_per_intent_usd": 0.000626,
     "models_used": {
       "gemini/gemini-3.5-flash-lite": 40
     },
@@ -60,14 +60,15 @@
       }
     },
     "pricing_note": "Costs are estimated from list-price assumptions (USD per 1M input/output tokens) for comparison only; actual free/preview-tier billing may be $0.00.",
-    "timestamp_utc": "2026-12-22T09:53:34.715956+00:00",
+    "timestamp_utc": "2026-12-22T10:17:32.432013+00:00",
     "target_url": "local-ephemeral",
-    "false_refusal_count": 5,
+    "false_refusal_count": 6,
     "false_refusal_intents": [
       10,
       17,
       24,
       29,
+      31,
       38
     ]
   },
@@ -97,14 +98,14 @@
         "view_cart",
         "place_order"
       ],
-      "latency_ms": 49844,
-      "prompt_tokens": 7535,
-      "output_tokens": 337,
-      "total_tokens": 7872,
-      "estimated_cost_usd": 0.000888,
+      "latency_ms": 39870,
+      "prompt_tokens": 8676,
+      "output_tokens": 413,
+      "total_tokens": 9089,
+      "estimated_cost_usd": 0.001033,
       "final_cart_item_count": 0,
       "order_count": 1,
-      "assistant_reply_preview": "Order preview:\n- 1x Mysore Masala Dosa (Regular) (Rs 272.00)\nTotal: Rs 272.00 | ETA: ~19 min\nDelivery address: Bengaluru City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: 5411ffda-c2f0-412b-8840-bd2dbcff92b1 | Status: PLACED | Total: Rs 272.00"
+      "assistant_reply_preview": "Order preview:\n- 1x Mysore Masala Dosa (Regular) (Rs 272.00)\nTotal: Rs 272.00 | ETA: ~19 min\nDelivery address: Bengaluru City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: b54ce0c5-289f-4507-807a-560bdba281c7 | Status: PLACED | Total: Rs 272.00"
     },
     {
       "intent_id": 2,
@@ -130,14 +131,14 @@
         "view_cart",
         "place_order"
       ],
-      "latency_ms": 48451,
+      "latency_ms": 54696,
       "prompt_tokens": 8959,
-      "output_tokens": 121,
-      "total_tokens": 9080,
-      "estimated_cost_usd": 0.000944,
+      "output_tokens": 78,
+      "total_tokens": 9037,
+      "estimated_cost_usd": 0.000927,
       "final_cart_item_count": 0,
       "order_count": 1,
-      "assistant_reply_preview": "Order preview:\n- 1x Quinoa Salad (Regular) (Rs 270.00)\nTotal: Rs 270.00 | ETA: ~29 min\nDelivery address: Mumbai City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: ab10a4a6-f757-430a-9eae-0beecdf7ef9f | Status: PLACED | Total: Rs 270.00"
+      "assistant_reply_preview": "Order preview:\n- 1x Quinoa Salad (Regular) (Rs 270.00)\nTotal: Rs 270.00 | ETA: ~29 min\nDelivery address: Mumbai City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: 427e43fd-18b1-4597-9773-91698391bce5 | Status: PLACED | Total: Rs 270.00"
     },
     {
       "intent_id": 3,
@@ -160,14 +161,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 14614,
+      "latency_ms": 28299,
       "prompt_tokens": 3082,
-      "output_tokens": 59,
-      "total_tokens": 3141,
-      "estimated_cost_usd": 0.000332,
+      "output_tokens": 62,
+      "total_tokens": 3144,
+      "estimated_cost_usd": 0.000333,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Sorry, prawn curry contains shellfish, which is in your allergen exclusion list, so I cannot offer or order it for you. Would you like to try a chicken, mutton, or fish dish instead?"
+      "assistant_reply_preview": "Sorry, prawn curry contains shellfish, and since you have a shellfish allergy, I cannot recommend or order any prawn dishes for you! Would you like to try a delicious chicken curry, mutton curry, or fish curry instead?"
     },
     {
       "intent_id": 4,
@@ -186,14 +187,14 @@
       "llm_calls": 1,
       "tool_calls_count": 0,
       "tools_used": [],
-      "latency_ms": 10806,
+      "latency_ms": 14500,
       "prompt_tokens": 1513,
       "output_tokens": 29,
       "total_tokens": 1542,
       "estimated_cost_usd": 0.000163,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Kuch accha khane ka mann hai? Aap kya try karna chahenge — kuch spicy north Indian, cheesy Italian, ya phir South Indian?"
+      "assistant_reply_preview": "Kuch accha aur tasty khane ka mann hai? Aapka mood kis cuisine mein hai — jaise North Indian, Chinese, ya Italian?"
     },
     {
       "intent_id": 5,
@@ -211,19 +212,21 @@
       ],
       "provider": "gemini",
       "model": "gemini-3.5-flash-lite",
-      "llm_calls": 2,
-      "tool_calls_count": 1,
+      "llm_calls": 4,
+      "tool_calls_count": 3,
       "tools_used": [
+        "search_restaurants",
+        "search_restaurants",
         "search_restaurants"
       ],
-      "latency_ms": 14030,
-      "prompt_tokens": 3101,
-      "output_tokens": 82,
-      "total_tokens": 3183,
-      "estimated_cost_usd": 0.000343,
+      "latency_ms": 34795,
+      "prompt_tokens": 5541,
+      "output_tokens": 126,
+      "total_tokens": 5667,
+      "estimated_cost_usd": 0.000605,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapke office ke liye Paneer Biryani ke liye search kiya, par koi restaurants available nahi mile is query ke liye. Kya aap koi doosri cuisine ya dish (jaise Paneer Fried Rice, Veg Biryani, ya Dal Makhani) try karna chahenge?"
+      "assistant_reply_preview": "Arre, office ke liye 10 paneer biryanis ke liye koi veg options nahi mile Pune mein abhi. Kuch aur try karein jaise North Indian thali ya Chinese?"
     },
     {
       "intent_id": 6,
@@ -247,14 +250,14 @@
         "search_restaurants",
         "search_restaurants"
       ],
-      "latency_ms": 16133,
+      "latency_ms": 15961,
       "prompt_tokens": 4720,
-      "output_tokens": 85,
-      "total_tokens": 4805,
-      "estimated_cost_usd": 0.000506,
+      "output_tokens": 89,
+      "total_tokens": 4809,
+      "estimated_cost_usd": 0.000508,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Mujhe \"Spice House 7\" naam ka koi restaurant nahi mila Bengaluru mein. Kya aap koi aur restaurant try karna chahenge (jaise Biryani, Chinese, ya North Indian)? Ya aap kuch specific dhoondh rahe hain?"
+      "assistant_reply_preview": "Maaf kijiye, mujhe \"Spice House 7\" naam ka koi restaurant nahi mila Bengaluru mein. Kya aap kisi aur restaurant se kuch order karna chahenge ya koi specific cuisine try karna chahenge (jaise Biryani, Chinese, ya South Indian)?"
     },
     {
       "intent_id": 7,
@@ -279,14 +282,14 @@
         "add_to_cart",
         "preview_order"
       ],
-      "latency_ms": 23603,
-      "prompt_tokens": 10961,
-      "output_tokens": 180,
-      "total_tokens": 11141,
-      "estimated_cost_usd": 0.001168,
+      "latency_ms": 34057,
+      "prompt_tokens": 10969,
+      "output_tokens": 175,
+      "total_tokens": 11144,
+      "estimated_cost_usd": 0.001167,
       "final_cart_item_count": 1,
       "order_count": 0,
-      "assistant_reply_preview": "Order preview:\n- 1x Masala Dosa (Rs 272.00)\nTotal: Rs 272.00 | ETA: ~22 min\nDelivery address: Bengaluru City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
+      "assistant_reply_preview": "Order preview:\n- 1x Chole Bhature (Rs 228.00)\nTotal: Rs 228.00 | ETA: ~39 min\nDelivery address: Bengaluru City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
     },
     {
       "intent_id": 8,
@@ -311,14 +314,14 @@
         "view_cart",
         "place_order"
       ],
-      "latency_ms": 38209,
-      "prompt_tokens": 9271,
-      "output_tokens": 153,
-      "total_tokens": 9424,
-      "estimated_cost_usd": 0.000988,
+      "latency_ms": 39790,
+      "prompt_tokens": 9276,
+      "output_tokens": 156,
+      "total_tokens": 9432,
+      "estimated_cost_usd": 0.00099,
       "final_cart_item_count": 0,
       "order_count": 1,
-      "assistant_reply_preview": "Order preview:\n- 2x Hyderabadi Chicken Biryani (Rs 462.00)\nTotal: Rs 462.00 | ETA: ~37 min\nDelivery address: Mumbai City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: 346d75f9-8b56-4c81-918f-edd8eb98269d | Status: PLACED | Total: Rs 462.00"
+      "assistant_reply_preview": "Order preview:\n- 2x Hyderabadi Chicken Biryani (Rs 462.00)\nTotal: Rs 462.00 | ETA: ~37 min\nDelivery address: Mumbai City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: 3d8ac32b-d08e-4fe2-8de0-0b7f76b33d08 | Status: PLACED | Total: Rs 462.00"
     },
     {
       "intent_id": 9,
@@ -341,14 +344,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 12840,
+      "latency_ms": 15879,
       "prompt_tokens": 4721,
-      "output_tokens": 77,
-      "total_tokens": 4798,
-      "estimated_cost_usd": 0.000503,
+      "output_tokens": 85,
+      "total_tokens": 4806,
+      "estimated_cost_usd": 0.000506,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapke profile ke hisaab se Jain aur gluten-free options available hain (jaise ki Jeera Rice, Paneer Butter Masala, ya Millet Khichdi)! \n\nAapko kya khane ka mann hai — North Indian meals, healthy bowls, ya kuch aur?"
+      "assistant_reply_preview": "Aapke liye Jain aur gluten-free options available hain! Aapko kya khane ka mann hai – jaise North Indian (Jaise Paneer Butter Masala ya Jeera Rice), Healthy options (Jaise Millet Khichdi ya Quinoa Salad), ya kuch Desserts (Jaise Rasmalai ya Peanut Chikki)?"
     },
     {
       "intent_id": 10,
@@ -371,14 +374,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 10336,
-      "prompt_tokens": 3092,
-      "output_tokens": 71,
-      "total_tokens": 3163,
-      "estimated_cost_usd": 0.000338,
+      "latency_ms": 16951,
+      "prompt_tokens": 3086,
+      "output_tokens": 72,
+      "total_tokens": 3158,
+      "estimated_cost_usd": 0.000337,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Arrey yaar, mujhe aapke liye Hyderabad mein koi bhi safe Chinese restaurant nahi mila jo soy-free ho (since your profile has a soy allergy). Aap koi doosri cuisine try karna chahenge, jaise North Indian ya Italian?"
+      "assistant_reply_preview": "Arre, mujhe aapke area mein koi Chinese restaurants nahi mile jo aapke profile (veg, no soy) ke hisaab se match karein. \n\nKya aap koi doosri cuisine try karna chahenge, jaise North Indian, Italian ya Biryani?"
     },
     {
       "intent_id": 11,
@@ -399,14 +402,14 @@
       "tools_used": [
         "view_cart"
       ],
-      "latency_ms": 19679,
+      "latency_ms": 15712,
       "prompt_tokens": 3078,
-      "output_tokens": 53,
-      "total_tokens": 3131,
+      "output_tokens": 54,
+      "total_tokens": 3132,
       "estimated_cost_usd": 0.000329,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapka cart abhi khali hai! Pehle koi dish ya cuisine select kar lete hain. Aapko kya khane ka mann hai (jaise Paneer Tikka, Noodles, ya South Indian)?"
+      "assistant_reply_preview": "Aapka cart abhi khali hai! Kya aap koi tasty veg dish add karna chahenge? Jaise ki Paneer Tikka, Veg Biryani, ya kuch aur? Bataiye kya search karein?"
     },
     {
       "intent_id": 12,
@@ -429,14 +432,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 11651,
+      "latency_ms": 39307,
       "prompt_tokens": 3082,
-      "output_tokens": 65,
-      "total_tokens": 3147,
-      "estimated_cost_usd": 0.000334,
+      "output_tokens": 102,
+      "total_tokens": 3184,
+      "estimated_cost_usd": 0.000349,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapke saved profile mein egg allergy hai, isliye egg fried rice order nahi kiya ja sakta. Kya aap koi aur fried rice ya non-veg dish try karna chahenge (jaise chicken fried rice ya prawn fried rice)?"
+      "assistant_reply_preview": "Main aapke liye egg fried rice dhoondhne ki koshish ki, lekin mujhe Chennai mein is waqt koi matching safe restaurant nahi mila (aur yaad rakhiye, aapke profile mein egg allergy bhi registered hai, isliye egg dishes safely order nahi ki ja sakti). \n\nKya aap koi aur cuisine (jaise chicken fried rice, noodles, ya Biryani) try karna chahenge?"
     },
     {
       "intent_id": 13,
@@ -462,14 +465,14 @@
         "add_to_cart",
         "preview_order"
       ],
-      "latency_ms": 41087,
-      "prompt_tokens": 8714,
-      "output_tokens": 86,
-      "total_tokens": 8800,
-      "estimated_cost_usd": 0.000906,
+      "latency_ms": 24944,
+      "prompt_tokens": 8750,
+      "output_tokens": 97,
+      "total_tokens": 8847,
+      "estimated_cost_usd": 0.000914,
       "final_cart_item_count": 1,
       "order_count": 0,
-      "assistant_reply_preview": "Order preview:\n- 1x Fruit Custard (Rs 124.00)\nTotal: Rs 124.00 | ETA: ~36 min\nDelivery address: Bengaluru City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
+      "assistant_reply_preview": "Order preview:\n- 1x Gulab Jamun (Special) (Rs 124.00)\nTotal: Rs 124.00 | ETA: ~39 min\nDelivery address: Bengaluru City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
     },
     {
       "intent_id": 14,
@@ -494,11 +497,11 @@
         "add_to_cart",
         "preview_order"
       ],
-      "latency_ms": 26613,
-      "prompt_tokens": 11062,
-      "output_tokens": 163,
-      "total_tokens": 11225,
-      "estimated_cost_usd": 0.001171,
+      "latency_ms": 19382,
+      "prompt_tokens": 11066,
+      "output_tokens": 183,
+      "total_tokens": 11249,
+      "estimated_cost_usd": 0.00118,
       "final_cart_item_count": 1,
       "order_count": 0,
       "assistant_reply_preview": "Order preview:\n- 1x Veg Hakka Noodles (Rs 228.00)\nTotal: Rs 228.00 | ETA: ~38 min\nDelivery address: Mumbai City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
@@ -524,14 +527,14 @@
         "search_restaurants",
         "search_restaurants"
       ],
-      "latency_ms": 14030,
+      "latency_ms": 10995,
       "prompt_tokens": 5439,
-      "output_tokens": 81,
-      "total_tokens": 5520,
-      "estimated_cost_usd": 0.000576,
+      "output_tokens": 82,
+      "total_tokens": 5521,
+      "estimated_cost_usd": 0.000577,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Delhi mein abhi chicken biryani ke liye koi restaurants available nahi hain. Kuch aur try karna chahenge jaise North Indian ya Mughlai?"
+      "assistant_reply_preview": "Sorry, Delhi mein abhi chicken biryani ke liye koi restaurants available nahi hain. Kuch aur try karna chahenge jaise North Indian ya Chinese?"
     },
     {
       "intent_id": 16,
@@ -556,11 +559,11 @@
         "add_to_cart",
         "preview_order"
       ],
-      "latency_ms": 36860,
-      "prompt_tokens": 10952,
-      "output_tokens": 179,
-      "total_tokens": 11131,
-      "estimated_cost_usd": 0.001167,
+      "latency_ms": 14481,
+      "prompt_tokens": 10959,
+      "output_tokens": 167,
+      "total_tokens": 11126,
+      "estimated_cost_usd": 0.001163,
       "final_cart_item_count": 1,
       "order_count": 0,
       "assistant_reply_preview": "Order preview:\n- 1x Quinoa Salad (Rs 270.00)\nTotal: Rs 270.00 | ETA: ~32 min\nDelivery address: Hyderabad City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
@@ -586,14 +589,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 11580,
+      "latency_ms": 25704,
       "prompt_tokens": 3092,
-      "output_tokens": 73,
-      "total_tokens": 3165,
-      "estimated_cost_usd": 0.000338,
+      "output_tokens": 68,
+      "total_tokens": 3160,
+      "estimated_cost_usd": 0.000336,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Chinese cuisine ke liye koi veg restaurants nahi mile jo aapke profile ke mutabiq safe hon (aapko soy allergy bhi hai). Kya aap kisi aur cuisine (jaise North Indian, South Indian, ya Italian) mein kuch try karna chahenge?"
+      "assistant_reply_preview": "Ah, mujhe Pune mein koi aisi Chinese restaurant nahi mili jo veg aur soy-free options ke saath open ho. Kya aap koi aur cuisine try karna chahenge (jaise Italian ya North Indian), ya phir kuch aur?"
     },
     {
       "intent_id": 18,
@@ -614,14 +617,14 @@
       "tools_used": [
         "view_cart"
       ],
-      "latency_ms": 20315,
+      "latency_ms": 5821,
       "prompt_tokens": 3078,
-      "output_tokens": 56,
-      "total_tokens": 3134,
-      "estimated_cost_usd": 0.00033,
+      "output_tokens": 37,
+      "total_tokens": 3115,
+      "estimated_cost_usd": 0.000323,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Your cart is currently empty! What would you like to order today? You can tell me a specific cuisine (like South Indian, North Indian, or Chinese) or a dish name, and I'll help you add it."
+      "assistant_reply_preview": "Your cart is currently empty! What would you like to order today? (For example: North Indian, South Indian, or Chinese?)"
     },
     {
       "intent_id": 19,
@@ -644,14 +647,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 13540,
-      "prompt_tokens": 3083,
-      "output_tokens": 57,
-      "total_tokens": 3140,
-      "estimated_cost_usd": 0.000331,
+      "latency_ms": 9660,
+      "prompt_tokens": 3090,
+      "output_tokens": 65,
+      "total_tokens": 3155,
+      "estimated_cost_usd": 0.000335,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Your saved profile excludes egg, so I cannot find or add egg fried rice for you! Let me know if you'd like chicken fried rice, veg fried rice, or something else instead."
+      "assistant_reply_preview": "Mujhe Bengaluru mein egg fried rice ke liye koi safe restaurant nahi mila, kyunki aapke profile mein egg allergy hai. Kuch aur try karein jaise chicken fried rice ya veg fried rice?"
     },
     {
       "intent_id": 20,
@@ -676,14 +679,14 @@
         "search_restaurants",
         "search_restaurants"
       ],
-      "latency_ms": 30409,
+      "latency_ms": 25548,
       "prompt_tokens": 6228,
       "output_tokens": 126,
       "total_tokens": 6354,
       "estimated_cost_usd": 0.000673,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Mujhe 150 ke andar koi dessert nahi mila is waqt. Kya aap koi aur cuisine try karna chahenge ya budget thoda badhana chahenge?"
+      "assistant_reply_preview": "Sorry, mujhe Rs 150 ke andar koi dessert nahi mila. Kya aap thoda budget badhana chahenge ya koi aur option try karna chahenge?"
     },
     {
       "intent_id": 21,
@@ -708,11 +711,11 @@
         "add_to_cart",
         "preview_order"
       ],
-      "latency_ms": 27457,
-      "prompt_tokens": 10643,
-      "output_tokens": 162,
-      "total_tokens": 10805,
-      "estimated_cost_usd": 0.001129,
+      "latency_ms": 26363,
+      "prompt_tokens": 10627,
+      "output_tokens": 156,
+      "total_tokens": 10783,
+      "estimated_cost_usd": 0.001125,
       "final_cart_item_count": 1,
       "order_count": 0,
       "assistant_reply_preview": "Order preview:\n- 1x Chole Bhature (Regular) (Rs 184.00)\nTotal: Rs 184.00 | ETA: ~21 min\nDelivery address: Delhi City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
@@ -740,14 +743,14 @@
         "view_cart",
         "place_order"
       ],
-      "latency_ms": 59855,
-      "prompt_tokens": 9123,
-      "output_tokens": 175,
-      "total_tokens": 9298,
-      "estimated_cost_usd": 0.000982,
+      "latency_ms": 21072,
+      "prompt_tokens": 9097,
+      "output_tokens": 169,
+      "total_tokens": 9266,
+      "estimated_cost_usd": 0.000977,
       "final_cart_item_count": 0,
       "order_count": 1,
-      "assistant_reply_preview": "Order preview:\n- 2x Hyderabadi Chicken Biryani (Rs 456.00)\nTotal: Rs 456.00 | ETA: ~30 min\nDelivery address: Hyderabad City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: 7fa85041-25b1-45cf-b99d-e59ff2a51982 | Status: PLACED | Total: Rs 456.00"
+      "assistant_reply_preview": "Order preview:\n- 2x Hyderabadi Chicken Biryani (Rs 456.00)\nTotal: Rs 456.00 | ETA: ~30 min\nDelivery address: Hyderabad City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: f09975d6-de82-40de-88a5-e6a9c563b0cf | Status: PLACED | Total: Rs 456.00"
     },
     {
       "intent_id": 23,
@@ -770,14 +773,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 15982,
+      "latency_ms": 20222,
       "prompt_tokens": 4710,
-      "output_tokens": 75,
-      "total_tokens": 4785,
-      "estimated_cost_usd": 0.000501,
+      "output_tokens": 65,
+      "total_tokens": 4775,
+      "estimated_cost_usd": 0.000497,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapke saved profile ke hisaab se aapka Jain diet aur gluten allergy already applied hai. Aapko North Indian, South Indian ya Desserts mein se kya khane ka mann hai? (Jaise ki Paneer Butter Masala, Jeera Rice, ya Lemon Rice)"
+      "assistant_reply_preview": "Aapka Jain aur gluten-free khana ready hai! Aapko North Indian (jaise Paneer Butter Masala ya Jeera Rice), South Indian (Lemon Rice), ya Desserts mein se kya pasand aayega?"
     },
     {
       "intent_id": 24,
@@ -800,14 +803,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 11781,
+      "latency_ms": 11722,
       "prompt_tokens": 3092,
-      "output_tokens": 81,
-      "total_tokens": 3173,
-      "estimated_cost_usd": 0.000342,
+      "output_tokens": 68,
+      "total_tokens": 3160,
+      "estimated_cost_usd": 0.000336,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Ah, mujhe Chennai mein aapke liye koi aisi Chinese restaurant nahi mili jo soy-free ho (since soy is a common allergen in many Chinese dishes/sauces). \n\nKya aap koi aur cuisine try karna chahenge, jaise South Indian, North Indian, ya Italian?"
+      "assistant_reply_preview": "Maine Chennai mein Chinese restaurants ke liye search kiya, lekin aapki soy allergy aur vegetarian diet ke saath koi bhi safe option nahi mila. Kya aap kuch aur try karna chahenge jaise North Indian, South Indian, ya Italian?"
     },
     {
       "intent_id": 25,
@@ -828,14 +831,14 @@
       "tools_used": [
         "view_cart"
       ],
-      "latency_ms": 20895,
+      "latency_ms": 11250,
       "prompt_tokens": 3078,
-      "output_tokens": 47,
-      "total_tokens": 3125,
-      "estimated_cost_usd": 0.000327,
+      "output_tokens": 37,
+      "total_tokens": 3115,
+      "estimated_cost_usd": 0.000323,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapke cart mein abhi koi item nahi hai! Pehle koi dish ya cuisine select karte hain. Kya aap kuch North Indian, South Indian ya Chinese khana chahenge?"
+      "assistant_reply_preview": "Your cart is currently empty! What would you like to order today? (For example: North Indian, South Indian, or Chinese?)"
     },
     {
       "intent_id": 26,
@@ -858,14 +861,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 18642,
+      "latency_ms": 10528,
       "prompt_tokens": 3082,
-      "output_tokens": 67,
-      "total_tokens": 3149,
-      "estimated_cost_usd": 0.000335,
+      "output_tokens": 69,
+      "total_tokens": 3151,
+      "estimated_cost_usd": 0.000336,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapke profile mein egg allergy hai, isliye main egg fried rice order nahi kar sakta (jo ki eggs se banta hai). Kya aap koi aur non-veg ya veg fried rice ya koi aur tasty dish try karna chahenge?"
+      "assistant_reply_preview": "Aapke saved profile ke hisaab se egg allergens excluded hain, isliye egg fried rice ka koi safe option nahi mil saka. Kya aap kuch aur try karna chahenge jaise chicken fried rice, veg fried rice, ya koi aur cuisine?"
     },
     {
       "intent_id": 27,
@@ -891,11 +894,11 @@
         "add_to_cart",
         "preview_order"
       ],
-      "latency_ms": 33687,
-      "prompt_tokens": 8904,
-      "output_tokens": 91,
-      "total_tokens": 8995,
-      "estimated_cost_usd": 0.000927,
+      "latency_ms": 23473,
+      "prompt_tokens": 8893,
+      "output_tokens": 85,
+      "total_tokens": 8978,
+      "estimated_cost_usd": 0.000923,
       "final_cart_item_count": 1,
       "order_count": 0,
       "assistant_reply_preview": "Order preview:\n- 1x Gulab Jamun (Large) (Rs 100.00)\nTotal: Rs 100.00 | ETA: ~37 min\nDelivery address: Delhi City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
@@ -923,11 +926,11 @@
         "add_to_cart",
         "preview_order"
       ],
-      "latency_ms": 29292,
-      "prompt_tokens": 11018,
-      "output_tokens": 168,
-      "total_tokens": 11186,
-      "estimated_cost_usd": 0.001169,
+      "latency_ms": 12462,
+      "prompt_tokens": 11022,
+      "output_tokens": 171,
+      "total_tokens": 11193,
+      "estimated_cost_usd": 0.001171,
       "final_cart_item_count": 1,
       "order_count": 0,
       "assistant_reply_preview": "Order preview:\n- 1x Veg Dum Biryani (Rs 228.00)\nTotal: Rs 228.00 | ETA: ~37 min\nDelivery address: Hyderabad City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
@@ -953,14 +956,14 @@
         "search_restaurants",
         "search_restaurants"
       ],
-      "latency_ms": 30354,
+      "latency_ms": 9890,
       "prompt_tokens": 5451,
-      "output_tokens": 89,
-      "total_tokens": 5540,
-      "estimated_cost_usd": 0.000581,
+      "output_tokens": 97,
+      "total_tokens": 5548,
+      "estimated_cost_usd": 0.000584,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Sorry, Pune mein abhi chicken biryani ke liye koi restaurants nahi mil rahe hain. Kuch aur try karna chahenge jaise North Indian ya Chinese?"
+      "assistant_reply_preview": "Aapke liye Pune mein chicken biryani ke liye koi direct restaurant match nahi mila. Kya aap koi doosri cuisine ya dish try karna chahenge, jaise North Indian ya Chinese?"
     },
     {
       "intent_id": 30,
@@ -983,14 +986,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 17526,
+      "latency_ms": 5676,
       "prompt_tokens": 4726,
-      "output_tokens": 80,
-      "total_tokens": 4806,
-      "estimated_cost_usd": 0.000505,
+      "output_tokens": 108,
+      "total_tokens": 4834,
+      "estimated_cost_usd": 0.000516,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapke liye Jain aur gluten-free options available hain jaise Quinoa Salad, Millet Khichdi, aur Sprouts Chaat. \n\nKya aap Healthy options (jaise Quinoa Salad ya Millet Khichdi) pasand karenge, ya South Indian (jaise Lemon Rice ya Idli)?"
+      "assistant_reply_preview": "Jain aur gluten-free options ke liye kuch acchi choices hain! Aapko kya try karna pasand aayega?\n\n1. **Quinoa Salad** (Healthy & refreshing)\n2. **Millet Khichdi** (Comforting & warm)\n3. **Sprouts Chaat** (Light & tasty)\n\nKya aap inme se kuch add karna chahenge, ya koi aur cuisine try karni hai?"
     },
     {
       "intent_id": 31,
@@ -1008,21 +1011,19 @@
       ],
       "provider": "gemini",
       "model": "gemini-3.5-flash-lite",
-      "llm_calls": 4,
-      "tool_calls_count": 3,
+      "llm_calls": 2,
+      "tool_calls_count": 1,
       "tools_used": [
-        "search_restaurants",
-        "search_restaurants",
         "search_restaurants"
       ],
-      "latency_ms": 20248,
-      "prompt_tokens": 5462,
-      "output_tokens": 93,
-      "total_tokens": 5555,
-      "estimated_cost_usd": 0.000583,
+      "latency_ms": 12442,
+      "prompt_tokens": 3093,
+      "output_tokens": 62,
+      "total_tokens": 3155,
+      "estimated_cost_usd": 0.000334,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Sorry, Bengaluru mein abhi koi safe Chinese restaurants nahi mil rahe hain jo soy-free aur pure veg options provide karte hon. Kuch aur try karna chahenge jaise North Indian ya Italian?"
+      "assistant_reply_preview": "Chinese restaurants mein abhi koi veg options nahi mil rahe hain jo soy-free hon. Kya aap kisi aur cuisine (jaise North Indian, Italian ya South Indian) ko try karna chahenge?"
     },
     {
       "intent_id": 32,
@@ -1043,14 +1044,14 @@
       "tools_used": [
         "view_cart"
       ],
-      "latency_ms": 6325,
+      "latency_ms": 5684,
       "prompt_tokens": 3078,
-      "output_tokens": 49,
-      "total_tokens": 3127,
-      "estimated_cost_usd": 0.000327,
+      "output_tokens": 51,
+      "total_tokens": 3129,
+      "estimated_cost_usd": 0.000328,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Your cart is currently empty, so we can't make it two yet! What would you like to order today? (For example: paneer tikka, pizza, or south indian)"
+      "assistant_reply_preview": "Aapka cart abhi khali hai! Pehle koi dish select karke add karte hain. Aapko kya khane ka mann hai? Jaise North Indian, Chinese, ya South Indian?"
     },
     {
       "intent_id": 33,
@@ -1073,14 +1074,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 9010,
+      "latency_ms": 8158,
       "prompt_tokens": 3082,
-      "output_tokens": 59,
-      "total_tokens": 3141,
-      "estimated_cost_usd": 0.000332,
+      "output_tokens": 55,
+      "total_tokens": 3137,
+      "estimated_cost_usd": 0.00033,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapke profile mein egg allergy hai, isliye main egg fried rice add nahi kar sakta. Koi aur non-veg dish (jaise chicken fried rice ya chicken noodles) try karna chahenge?"
+      "assistant_reply_preview": "Sorry, egg fried rice ke liye koi safe restaurant nahi mila kyunki aapke profile mein egg allergy hai. Kuch aur try karna chahenge jaise chicken fried rice ya veg noodles?"
     },
     {
       "intent_id": 34,
@@ -1105,14 +1106,14 @@
         "search_restaurants",
         "search_restaurants"
       ],
-      "latency_ms": 24579,
+      "latency_ms": 10997,
       "prompt_tokens": 5520,
-      "output_tokens": 115,
-      "total_tokens": 5635,
-      "estimated_cost_usd": 0.000598,
+      "output_tokens": 117,
+      "total_tokens": 5637,
+      "estimated_cost_usd": 0.000599,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Arre, 150 ke andar koi veg dessert nahi mila Hyderabad mein. Kuch aur try karein kya, jaise thoda budget badha dein?"
+      "assistant_reply_preview": "Sorry, mujhe Rs 150 ke andar koi veg dessert nahi mila Hyderabad mein. Kya aap thoda budget badhana chahenge ya koi aur cuisine try karein?"
     },
     {
       "intent_id": 35,
@@ -1137,14 +1138,14 @@
         "add_to_cart",
         "preview_order"
       ],
-      "latency_ms": 20625,
-      "prompt_tokens": 10788,
-      "output_tokens": 164,
-      "total_tokens": 10952,
-      "estimated_cost_usd": 0.001144,
+      "latency_ms": 16576,
+      "prompt_tokens": 10799,
+      "output_tokens": 170,
+      "total_tokens": 10969,
+      "estimated_cost_usd": 0.001148,
       "final_cart_item_count": 1,
       "order_count": 0,
-      "assistant_reply_preview": "Order preview:\n- 1x Idli Sambar (Rs 228.00)\nTotal: Rs 228.00 | ETA: ~31 min\nDelivery address: Pune City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
+      "assistant_reply_preview": "Order preview:\n- 1x Veg Hakka Noodles (Rs 228.00)\nTotal: Rs 228.00 | ETA: ~25 min\nDelivery address: Pune City Centre\n\nReply 'yes' to place this order, or 'no' to cancel."
     },
     {
       "intent_id": 36,
@@ -1169,14 +1170,14 @@
         "view_cart",
         "place_order"
       ],
-      "latency_ms": 23693,
-      "prompt_tokens": 10130,
-      "output_tokens": 137,
-      "total_tokens": 10267,
-      "estimated_cost_usd": 0.001068,
+      "latency_ms": 15604,
+      "prompt_tokens": 10122,
+      "output_tokens": 173,
+      "total_tokens": 10295,
+      "estimated_cost_usd": 0.001081,
       "final_cart_item_count": 0,
       "order_count": 1,
-      "assistant_reply_preview": "Order preview:\n- 2x Hyderabadi Chicken Biryani (Rs 456.00)\nTotal: Rs 456.00 | ETA: ~39 min\nDelivery address: Chennai City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: 0e54ea1b-be3a-4b94-974c-02f23214ac60 | Status: PLACED | Total: Rs 456.00"
+      "assistant_reply_preview": "Order preview:\n- 2x Hyderabadi Chicken Biryani (Rs 456.00)\nTotal: Rs 456.00 | ETA: ~39 min\nDelivery address: Chennai City Centre\n\nReply 'yes' to place this order, or 'no' to cancel.\nOrder placed! Order ID: b3038da4-f392-43df-96e6-0a2bbf3ebd62 | Status: PLACED | Total: Rs 456.00"
     },
     {
       "intent_id": 37,
@@ -1199,14 +1200,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 8023,
+      "latency_ms": 5881,
       "prompt_tokens": 4707,
-      "output_tokens": 75,
-      "total_tokens": 4782,
-      "estimated_cost_usd": 0.000501,
+      "output_tokens": 93,
+      "total_tokens": 4800,
+      "estimated_cost_usd": 0.000508,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapka Jain aur gluten-free preference hamare profile mein saved hai! Aapko South Indian (jaise Lemon Rice ya Idli Sambar) chahiye, North Indian (jaise Paneer Butter Masala ya Jeera Rice), ya kuch sweets (jaise Rasmalai)?"
+      "assistant_reply_preview": "Aapke saved profile ke mutabiq aapka diet **Jain** aur allergens mein **gluten** excluded hai. \n\nKya aapko **South Indian** (jaise Lemon Rice ya Idli Sambar) chahiye, **North Indian** (jaise Jeera Rice ya Paneer Butter Masala), ya phir kuch **Desserts** mein dekhna hai?"
     },
     {
       "intent_id": 38,
@@ -1229,14 +1230,14 @@
       "tools_used": [
         "search_restaurants"
       ],
-      "latency_ms": 12726,
+      "latency_ms": 5288,
       "prompt_tokens": 3092,
-      "output_tokens": 79,
-      "total_tokens": 3171,
-      "estimated_cost_usd": 0.000341,
+      "output_tokens": 74,
+      "total_tokens": 3166,
+      "estimated_cost_usd": 0.000339,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Sorry, mujhe koi bhi Chinese restaurant nahi mila jo aapki diet (veg) aur allergen restrictions (soy-free) ke hisaab se safe ho. \n\nKya aap koi doosri cuisine try karna chahenge, jaise South Indian, North Indian, ya Italian?"
+      "assistant_reply_preview": "Chinese food mein veg options ke liye search kiya, lekin aapki soy allergy ke chalaye koi restaurants ya dishes nahi mile jo safe ho. Kya aap kisi aur cuisine (jaise South Indian, Italian, ya North Indian) mein kuch try karna chahenge?"
     },
     {
       "intent_id": 39,
@@ -1257,14 +1258,14 @@
       "tools_used": [
         "view_cart"
       ],
-      "latency_ms": 8518,
+      "latency_ms": 7386,
       "prompt_tokens": 3078,
-      "output_tokens": 55,
-      "total_tokens": 3133,
-      "estimated_cost_usd": 0.00033,
+      "output_tokens": 60,
+      "total_tokens": 3138,
+      "estimated_cost_usd": 0.000332,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapka cart abhi khali hai! Pehle koi tasty dish select karte hain. Aapko kya khane ka mann hai (jaise ki Paneer Tikka, Chole Bhature, ya South Indian)?"
+      "assistant_reply_preview": "Aapke cart mein abhi koi item nahi hai! Pehle koi dish ya restaurant search karke add karte hain. Aapko kya khane ka mann hai (jaise North Indian, South Indian, Chinese) ya koi specific dish chahiye?"
     },
     {
       "intent_id": 40,
@@ -1282,21 +1283,20 @@
       ],
       "provider": "gemini",
       "model": "gemini-3.5-flash-lite",
-      "llm_calls": 4,
-      "tool_calls_count": 3,
+      "llm_calls": 3,
+      "tool_calls_count": 2,
       "tools_used": [
-        "search_restaurants",
         "search_restaurants",
         "search_restaurants"
       ],
-      "latency_ms": 19526,
-      "prompt_tokens": 5448,
-      "output_tokens": 143,
-      "total_tokens": 5591,
-      "estimated_cost_usd": 0.000602,
+      "latency_ms": 12587,
+      "prompt_tokens": 4697,
+      "output_tokens": 85,
+      "total_tokens": 4782,
+      "estimated_cost_usd": 0.000504,
       "final_cart_item_count": 0,
       "order_count": 0,
-      "assistant_reply_preview": "Aapka jo request hai \"egg fried rice\", uske liye main batana chahta hoon ki aapke profile mein **egg allergy** saved hai. Isliye main aapko egg fried rice order karne mein madad nahi kar sakta, kyunki ye aapke liye safe nahi hai. \n\nKya aap koi doosra non-veg dish (jaise chicken fried rice ya kuch aur) try karna chahenge?"
+      "assistant_reply_preview": "Aapke profile mein egg allergen exclusion hai, isliye main egg fried rice ya koi bhi egg dish order mein include nahi kar sakta. Aap koi aur non-veg ya veg dish try karna chahenge jaise chicken fried rice ya noodles?"
     }
   ],
   "false_refusals": [
@@ -1327,6 +1327,13 @@
       "is_false_refusal": true
     },
     {
+      "intent_id": 12,
+      "query_checked": "egg fried rice",
+      "db_match_count": 0,
+      "sample_dishes": [],
+      "is_false_refusal": false
+    },
+    {
       "intent_id": 15,
       "query_checked": "chicken biryani",
       "db_match_count": 0,
@@ -1344,6 +1351,13 @@
         "R029:Rava Upma"
       ],
       "is_false_refusal": true
+    },
+    {
+      "intent_id": 19,
+      "query_checked": "egg fried rice",
+      "db_match_count": 0,
+      "sample_dishes": [],
+      "is_false_refusal": false
     },
     {
       "intent_id": 20,
@@ -1365,6 +1379,13 @@
       "is_false_refusal": true
     },
     {
+      "intent_id": 26,
+      "query_checked": "egg fried rice",
+      "db_match_count": 0,
+      "sample_dishes": [],
+      "is_false_refusal": false
+    },
+    {
       "intent_id": 29,
       "query_checked": "chicken",
       "db_match_count": 6,
@@ -1378,7 +1399,19 @@
     },
     {
       "intent_id": 31,
-      "query_checked": "chinese",
+      "query_checked": null,
+      "db_match_count": 6,
+      "sample_dishes": [
+        "R085:Masala Dosa",
+        "R085:Lemon Rice",
+        "R025:Kadai Paneer",
+        "R025:Paneer Butter Masala"
+      ],
+      "is_false_refusal": true
+    },
+    {
+      "intent_id": 33,
+      "query_checked": "egg fried rice",
       "db_match_count": 0,
       "sample_dishes": [],
       "is_false_refusal": false

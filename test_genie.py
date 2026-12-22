@@ -171,6 +171,31 @@ def _ok_groq_json(
 # --- Pure unit tests (no DB, no real network) ---
 
 
+def test_index_html_served_at_root_and_follows_security_rules() -> None:
+    from fastapi.testclient import TestClient
+    from main import app
+
+    c = TestClient(app)
+    r = c.get("/")
+    assert r.status_code == 200
+    assert "text/html" in r.headers.get("content-type", "")
+    html = r.text
+    for forbidden in (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "new EventSource",
+        "localStorage",
+    ):
+        assert forbidden not in html, f"Forbidden pattern found in index.html: {forbidden}"
+    assert "sessionStorage" in html
+    assert "textContent" in html
+    assert "Authorization" in html
+    assert 'sendMessage("yes")' in html
+    assert "Ek veg dosa" in html
+
+
 def test_confirmation_classifier_english_and_hinglish() -> None:
     assert is_clear_yes("yes") is True
     assert is_clear_yes("Yes please!") is True

@@ -1,0 +1,1703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Twiggy Genie</title>
+  <style>
+    :root {
+      --bg: #faf8f5;
+      --surface: #ffffff;
+      --surface-muted: #f3f0ea;
+      --border: #e5e0d8;
+      --text: #1f2937;
+      --text-muted: #6b7280;
+      --accent: #e85d04;
+      --accent-dark: #c94e03;
+      --accent-soft: #fff2e8;
+      --green: #15803d;
+      --green-soft: #ecfdf5;
+      --red: #b91c1c;
+      --red-soft: #fef2f2;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --radius: 14px;
+      --shadow: 0 2px 10px rgba(31, 41, 55, 0.06);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 15px;
+      line-height: 1.45;
+    }
+    button, input, select, textarea { font-family: inherit; font-size: inherit; }
+    .hidden { display: none !important; }
+
+    /* Auth screen */
+    .auth-shell {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 24px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.15rem;
+      letter-spacing: -0.01em;
+    }
+    .brand-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 1.05rem;
+      flex-shrink: 0;
+    }
+    .auth-sub { color: var(--text-muted); font-size: 0.9rem; margin: 6px 0 18px; }
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: var(--surface-muted);
+      padding: 4px;
+      border-radius: 10px;
+      margin-bottom: 16px;
+      gap: 4px;
+    }
+    .tab-btn {
+      border: 0;
+      background: transparent;
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .tab-btn.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+    }
+
+    .field { margin-bottom: 12px; }
+    .field label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .field input, .field select, .field textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: #fff;
+      color: var(--text);
+      outline: none;
+    }
+    .field input:focus, .field select:focus, .field textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .field-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      padding: 9px 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-dark); }
+    .btn-secondary { background: var(--surface); border-color: var(--border); color: var(--text); }
+    .btn-secondary:hover:not(:disabled) { background: var(--surface-muted); }
+    .btn-yes { background: var(--green); color: #fff; }
+    .btn-yes:hover:not(:disabled) { background: #166534; }
+    .btn-no { background: var(--red); color: #fff; }
+    .btn-no:hover:not(:disabled) { background: #991b1b; }
+    .btn-sm { padding: 5px 10px; font-size: 0.82rem; border-radius: 7px; }
+    .btn-full { width: 100%; }
+
+    .banner {
+      padding: 9px 12px;
+      border-radius: 9px;
+      font-size: 0.88rem;
+      margin-bottom: 12px;
+      word-break: break-word;
+    }
+    .banner-error { background: var(--red-soft); color: var(--red); border: 1px solid #fecaca; }
+    .banner-success { background: var(--green-soft); color: var(--green); border: 1px solid #bbf7d0; }
+    .banner-warn { background: var(--amber-soft); color: var(--amber); border: 1px solid #fde68a; }
+
+    /* App shell */
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      max-height: 100dvh;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .profile-pill {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      background: var(--surface-muted);
+      padding: 4px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 280px;
+    }
+    .topbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+    .mobile-nav {
+      display: none;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 6px 10px;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .mobile-tab {
+      flex: 1;
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 8px;
+      padding: 7px 6px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .mobile-tab.active {
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+      border-color: #ffd7ba;
+    }
+
+    .main-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 16px;
+      padding: 16px;
+      max-width: 1360px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+
+    /* Chat column */
+    .chat-panel {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .chat-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #fff;
+      flex-shrink: 0;
+    }
+    .chat-head-title { font-weight: 700; font-size: 0.95rem; }
+    .conv-select {
+      max-width: 220px;
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.82rem;
+      background: #fff;
+      color: var(--text);
+    }
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .empty-chat {
+      margin: auto;
+      text-align: center;
+      max-width: 520px;
+      padding: 16px;
+    }
+    .empty-chat h2 { margin: 0 0 6px; font-size: 1.25rem; }
+    .empty-chat p { margin: 0 0 14px; color: var(--text-muted); font-size: 0.92rem; }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: center;
+    }
+    .chip {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 7px 12px;
+      font-size: 0.83rem;
+      cursor: pointer;
+      text-align: left;
+    }
+    .chip:hover { border-color: var(--accent); background: var(--accent-soft); }
+
+    .msg {
+      display: flex;
+      flex-direction: column;
+      max-width: 86%;
+    }
+    .msg-user { align-self: flex-end; align-items: flex-end; }
+    .msg-assistant { align-self: flex-start; align-items: flex-start; }
+    .bubble {
+      padding: 10px 14px;
+      border-radius: 14px;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      overflow-wrap: anywhere;
+    }
+    .msg-user .bubble {
+      background: var(--accent);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .msg-assistant .bubble {
+      background: var(--surface-muted);
+      color: var(--text);
+      border-bottom-left-radius: 4px;
+    }
+    .msg-meta {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+    .tool-trace {
+      margin-bottom: 6px;
+      width: 100%;
+      max-width: 560px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fff;
+      font-size: 0.8rem;
+      overflow: hidden;
+    }
+    .tool-trace summary {
+      padding: 6px 10px;
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: #fcfbf9;
+      list-style: none;
+    }
+    .tool-trace summary::-webkit-details-marker { display: none; }
+    .tool-trace summary::before { content: "▸ "; color: var(--accent); }
+    .tool-trace[open] summary::before { content: "▾ "; }
+    .tool-item {
+      border-top: 1px solid var(--border);
+      padding: 8px 10px;
+    }
+    .tool-name { font-weight: 700; color: var(--text); }
+    .tool-err { color: var(--red); }
+    .tool-pre {
+      margin: 4px 0 0;
+      padding: 6px 8px;
+      background: var(--bg);
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.74rem;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+
+    .confirm-bar {
+      padding: 12px 14px;
+      background: var(--amber-soft);
+      border-top: 1px solid #fde68a;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .confirm-text { font-size: 0.88rem; font-weight: 600; color: #78350f; }
+    .confirm-actions { display: flex; gap: 8px; }
+
+    .chat-composer {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      background: #fff;
+      flex-shrink: 0;
+    }
+    .quick-prompts {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 8px;
+      scrollbar-width: thin;
+    }
+    .quick-prompts .chip { white-space: nowrap; flex-shrink: 0; padding: 4px 10px; font-size: 0.78rem; }
+    .composer-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+    }
+    .composer-input {
+      flex: 1;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      resize: none;
+      min-height: 42px;
+      max-height: 120px;
+      outline: none;
+    }
+    .composer-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    /* Sidebar */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .card {
+      padding: 14px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .card-title { font-weight: 700; font-size: 0.96rem; margin: 0; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      background: var(--surface-muted);
+      color: var(--text-muted);
+    }
+    .badge-open { background: var(--green-soft); color: var(--green); }
+    .badge-closed { background: var(--red-soft); color: var(--red); }
+    .badge-accent { background: var(--accent-soft); color: var(--accent-dark); }
+
+    .cart-rest { font-weight: 600; font-size: 0.9rem; margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .cart-item {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 0;
+      border-top: 1px solid var(--border);
+      font-size: 0.88rem;
+    }
+    .cart-item-name { font-weight: 600; }
+    .cart-item-sub { font-size: 0.78rem; color: var(--text-muted); }
+    .qty-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .qty-btn {
+      width: 24px;
+      height: 24px;
+      border: 1px solid var(--border);
+      background: #fff;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: 700;
+      line-height: 1;
+      padding: 0;
+    }
+    .qty-btn:hover { background: var(--surface-muted); }
+    .cart-total-row {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 700;
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      margin-top: 6px;
+    }
+    .muted-note { color: var(--text-muted); font-size: 0.84rem; margin: 0; }
+
+    /* Order stepper */
+    .order-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 10px 0;
+    }
+    .order-step {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+    .step-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--border);
+      flex-shrink: 0;
+    }
+    .order-step.done { color: var(--text); font-weight: 600; }
+    .order-step.done .step-dot { background: var(--green); }
+    .order-step.current { color: var(--accent-dark); font-weight: 700; }
+    .order-step.current .step-dot { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+    /* Loading dots */
+    .loading-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-muted);
+      font-size: 0.84rem;
+      padding: 4px 2px;
+    }
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Profile modal (desktop) */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 40;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 460px;
+      max-height: 92vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 32px rgba(0,0,0,0.18);
+      padding: 20px;
+    }
+
+    @media (max-width: 820px) {
+      .profile-pill { display: none; }
+      .mobile-nav { display: flex; }
+      .main-grid {
+        grid-template-columns: 1fr;
+        padding: 10px;
+        gap: 10px;
+      }
+      .chat-panel, .sidebar { display: none; }
+      .app-shell[data-tab="chat"] .chat-panel { display: flex; height: 100%; }
+      .app-shell[data-tab="cart"] .sidebar { display: flex; }
+      .app-shell[data-tab="cart"] #order-card { display: none; }
+      .app-shell[data-tab="order"] .sidebar { display: flex; }
+      .app-shell[data-tab="order"] #cart-card { display: none; }
+      .app-shell[data-tab="profile"] .sidebar { display: none; }
+      .msg { max-width: 94%; }
+      .field-row { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- AUTH VIEW -->
+  <div id="auth-view" class="auth-shell">
+    <div class="auth-card">
+      <div class="brand">
+        <span class="brand-badge">T</span>
+        <span>Twiggy Genie</span>
+      </div>
+      <p class="auth-sub">Order safely with AI — backed by strict diet, allergen, and confirmation guardrails.</p>
+
+      <div class="tabs">
+        <button id="tab-login" class="tab-btn active" type="button">Log in</button>
+        <button id="tab-signup" class="tab-btn" type="button">Sign up</button>
+      </div>
+
+      <div id="auth-error" class="banner banner-error hidden" role="alert"></div>
+
+      <form id="login-form">
+        <div class="field">
+          <label for="login-email">Email</label>
+          <input id="login-email" type="email" autocomplete="email" required placeholder="you@example.com">
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" type="password" autocomplete="current-password" required placeholder="Your password">
+        </div>
+        <button id="login-submit" class="btn btn-primary btn-full" type="submit">Log in</button>
+      </form>
+
+      <form id="signup-form" class="hidden">
+        <div class="field">
+          <label for="signup-email">Email</label>
+          <input id="signup-email" type="email" autocomplete="email" required placeholder="you@example.com">
+        </div>
+        <div class="field">
+          <label for="signup-password">Password (min 8 chars)</label>
+          <input id="signup-password" type="password" autocomplete="new-password" minlength="8" required placeholder="Choose a strong password">
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="signup-city">City</label>
+            <select id="signup-city">
+              <option value="Bengaluru">Bengaluru</option>
+              <option value="Chennai">Chennai</option>
+              <option value="Delhi">Delhi</option>
+              <option value="Hyderabad">Hyderabad</option>
+              <option value="Mumbai">Mumbai</option>
+              <option value="Pune">Pune</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="signup-diet">Diet</label>
+            <select id="signup-diet">
+              <option value="veg">veg</option>
+              <option value="jain">jain</option>
+              <option value="eggetarian">eggetarian</option>
+              <option value="nonveg">nonveg</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="signup-allergens">Allergens (comma-separated)</label>
+            <input id="signup-allergens" type="text" placeholder="e.g. peanuts, dairy">
+          </div>
+          <div class="field">
+            <label for="signup-budget">Default budget (Rs)</label>
+            <input id="signup-budget" type="number" min="1" step="0.01" placeholder="500">
+          </div>
+        </div>
+        <div class="field">
+          <label for="signup-address">Delivery address</label>
+          <input id="signup-address" type="text" placeholder="12 MG Road, Bengaluru">
+        </div>
+        <button id="signup-submit" class="btn btn-primary btn-full" type="submit">Create account</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- APP VIEW -->
+  <div id="app-view" class="app-shell hidden" data-tab="chat">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-badge">T</span>
+          <span>Twiggy Genie</span>
+        </div>
+        <span id="profile-summary-pill" class="profile-pill"></span>
+      </div>
+      <div class="topbar-actions">
+        <button id="open-profile-btn" class="btn btn-secondary btn-sm" type="button">Profile</button>
+        <button id="new-chat-btn" class="btn btn-secondary btn-sm" type="button">New chat</button>
+        <button id="logout-btn" class="btn btn-secondary btn-sm" type="button">Log out</button>
+      </div>
+    </header>
+
+    <nav class="mobile-nav" aria-label="Views">
+      <button class="mobile-tab active" data-tab-btn="chat" type="button">Chat</button>
+      <button class="mobile-tab" data-tab-btn="cart" type="button" id="mobile-cart-tab">Cart</button>
+      <button class="mobile-tab" data-tab-btn="order" type="button">Order</button>
+      <button class="mobile-tab" data-tab-btn="profile" type="button">Profile</button>
+    </nav>
+
+    <main class="main-grid">
+      <!-- Chat -->
+      <section class="panel chat-panel" aria-label="Genie chat">
+        <div class="chat-head">
+          <span class="chat-head-title">Genie Chat</span>
+          <select id="conv-select" class="conv-select" aria-label="Past conversations">
+            <option value="">New conversation</option>
+          </select>
+        </div>
+
+        <div id="global-error" class="banner banner-error hidden" style="margin:10px 14px 0" role="alert"></div>
+
+        <div id="chat-messages" class="chat-messages"></div>
+
+        <div id="confirm-bar" class="confirm-bar hidden">
+          <span id="confirm-text" class="confirm-text">Confirm this order?</span>
+          <div class="confirm-actions">
+            <button id="confirm-yes-btn" class="btn btn-yes btn-sm" type="button">Yes</button>
+            <button id="confirm-no-btn" class="btn btn-no btn-sm" type="button">No</button>
+          </div>
+        </div>
+
+        <div class="chat-composer">
+          <div id="quick-prompts" class="quick-prompts"></div>
+          <form id="chat-form" class="composer-row">
+            <textarea
+              id="chat-input"
+              class="composer-input"
+              rows="1"
+              placeholder="Ask Genie what you feel like eating..."
+              required
+            ></textarea>
+            <button id="chat-send-btn" class="btn btn-primary" type="submit">Send</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- Live Sidebar -->
+      <aside class="sidebar">
+        <section id="cart-card" class="panel card" aria-label="Live cart">
+          <div class="card-head">
+            <h2 class="card-title">Live Cart</h2>
+            <span id="cart-version-badge" class="badge">v0</span>
+          </div>
+          <div id="cart-body"></div>
+        </section>
+
+        <section id="order-card" class="panel card" aria-label="Order status">
+          <div class="card-head">
+            <h2 class="card-title">Latest Order</h2>
+            <span id="order-refresh-badge" class="badge">Live</span>
+          </div>
+          <div id="order-body"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- PROFILE MODAL -->
+  <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+    <div class="modal-card">
+      <div class="card-head">
+        <h2 id="profile-modal-title" class="card-title">Your Profile</h2>
+        <button id="close-profile-btn" class="btn btn-secondary btn-sm" type="button">Close</button>
+      </div>
+      <div id="profile-error" class="banner banner-error hidden" role="alert"></div>
+      <div id="profile-success" class="banner banner-success hidden"></div>
+      <form id="profile-form">
+        <div class="field-row">
+          <div class="field">
+            <label for="prof-diet">Diet</label>
+            <select id="prof-diet">
+              <option value="veg">veg</option>
+              <option value="jain">jain</option>
+              <option value="eggetarian">eggetarian</option>
+              <option value="nonveg">nonveg</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="prof-city">City</label>
+            <select id="prof-city">
+              <option value="Bengaluru">Bengaluru</option>
+              <option value="Chennai">Chennai</option>
+              <option value="Delhi">Delhi</option>
+              <option value="Hyderabad">Hyderabad</option>
+              <option value="Mumbai">Mumbai</option>
+              <option value="Pune">Pune</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="prof-allergens">Allergens (comma-separated; unsupported ones like fish are kept)</label>
+          <input id="prof-allergens" type="text" placeholder="e.g. peanuts, dairy">
+        </div>
+        <div class="field">
+          <label for="prof-address">Delivery address</label>
+          <input id="prof-address" type="text" placeholder="Street, area, landmark">
+        </div>
+        <div class="field">
+          <label for="prof-budget">Default budget (Rs)</label>
+          <input id="prof-budget" type="number" min="1" step="0.01" placeholder="500">
+        </div>
+        <button id="profile-save-btn" class="btn btn-primary btn-full" type="submit">Save profile</button>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const TOKEN_KEY = "twiggy_genie_token";
+      const ORDER_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
+      const EXAMPLE_PROMPTS = [
+        "Order something spicy under 300 that arrives in 30 minutes, no peanuts",
+        "Ek veg dosa add karo 400 ke andar, open restaurant se",
+        "make it two",
+        "Show me my cart",
+        "Preview my order"
+      ];
+
+      const state = {
+        token: sessionStorage.getItem(TOKEN_KEY) || null,
+        profile: null,
+        conversationId: null,
+        conversations: [],
+        pendingConfirmation: false,
+        pendingAckRequired: false,
+        pendingTotal: null,
+        sending: false,
+        cart: null,
+        latestOrder: null,
+        orderTimer: null,
+        messages: []
+      };
+
+      const el = (id) => document.getElementById(id);
+
+      function clearNode(node) {
+        while (node.firstChild) {
+          node.removeChild(node.firstChild);
+        }
+      }
+
+      function makeEl(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      function showBanner(id, message) {
+        const node = el(id);
+        if (!message) {
+          node.classList.add("hidden");
+          node.textContent = "";
+          return;
+        }
+        node.textContent = message;
+        node.classList.remove("hidden");
+      }
+
+      function formatApiError(data, statusCode) {
+        if (!data) return "Request failed (HTTP " + statusCode + ").";
+        const d = data.detail;
+        if (typeof d === "string") return d;
+        if (Array.isArray(d) && d.length > 0) {
+          return d.map((item) => item.msg || "Invalid value").join("; ");
+        }
+        if (d && typeof d === "object") {
+          if (typeof d.message === "string") return d.message;
+          if (typeof d.code === "string") return d.code;
+        }
+        return "Request failed (HTTP " + statusCode + ").";
+      }
+
+      function parseAllergensInput(raw) {
+        return raw
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+      }
+
+      function setToken(token) {
+        state.token = token;
+        if (token) {
+          sessionStorage.setItem(TOKEN_KEY, token);
+        } else {
+          sessionStorage.removeItem(TOKEN_KEY);
+        }
+      }
+
+      function stopOrderPolling() {
+        if (state.orderTimer) {
+          clearInterval(state.orderTimer);
+          state.orderTimer = null;
+        }
+      }
+
+      function logout() {
+        stopOrderPolling();
+        setToken(null);
+        state.profile = null;
+        state.conversationId = null;
+        state.conversations = [];
+        state.messages = [];
+        state.pendingConfirmation = false;
+        state.pendingAckRequired = false;
+        state.pendingTotal = null;
+        state.cart = null;
+        state.latestOrder = null;
+        el("profile-modal").classList.add("hidden");
+        el("app-view").classList.add("hidden");
+        el("auth-view").classList.remove("hidden");
+        showBanner("global-error", "");
+      }
+
+      async function apiFetch(path, options) {
+        const opts = Object.assign({}, options || {});
+        opts.headers = Object.assign({}, opts.headers || {});
+        if (state.token) {
+          opts.headers["Authorization"] = "Bearer " + state.token;
+        }
+        if (opts.body && !opts.headers["Content-Type"]) {
+          opts.headers["Content-Type"] = "application/json";
+        }
+        const resp = await fetch(path, opts);
+        let data = null;
+        try {
+          data = await resp.json();
+        } catch (_err) {
+          data = null;
+        }
+        if (resp.status === 401 && path !== "/api/auth/login") {
+          logout();
+          showBanner("auth-error", "Session expired. Please log in again.");
+          throw new Error("Session expired.");
+        }
+        if (!resp.ok) {
+          throw new Error(formatApiError(data, resp.status));
+        }
+        return data;
+      }
+
+      function setMobileTab(tab) {
+        const shell = el("app-view");
+        if (tab === "profile") {
+          openProfileModal();
+          return;
+        }
+        shell.setAttribute("data-tab", tab);
+        document.querySelectorAll(".mobile-tab").forEach((btn) => {
+          btn.classList.toggle("active", btn.getAttribute("data-tab-btn") === tab);
+        });
+      }
+
+      /* --- Auth view wiring --- */
+      el("tab-login").addEventListener("click", () => {
+        el("tab-login").classList.add("active");
+        el("tab-signup").classList.remove("active");
+        el("login-form").classList.remove("hidden");
+        el("signup-form").classList.add("hidden");
+        showBanner("auth-error", "");
+      });
+
+      el("tab-signup").addEventListener("click", () => {
+        el("tab-signup").classList.add("active");
+        el("tab-login").classList.remove("active");
+        el("signup-form").classList.remove("hidden");
+        el("login-form").classList.add("hidden");
+        showBanner("auth-error", "");
+      });
+
+      el("login-form").addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        showBanner("auth-error", "");
+        const btn = el("login-submit");
+        btn.disabled = true;
+        btn.textContent = "Logging in...";
+        try {
+          const data = await apiFetch("/api/auth/login", {
+            method: "POST",
+            body: JSON.stringify({
+              email: el("login-email").value.trim(),
+              password: el("login-password").value
+            })
+          });
+          setToken(data.token);
+          state.profile = data.user;
+          el("login-password").value = "";
+          await enterApp();
+        } catch (err) {
+          showBanner("auth-error", err.message || "Login failed.");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Log in";
+        }
+      });
+
+      el("signup-form").addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        showBanner("auth-error", "");
+        const btn = el("signup-submit");
+        btn.disabled = true;
+        btn.textContent = "Creating account...";
+        try {
+          const body = {
+            email: el("signup-email").value.trim(),
+            password: el("signup-password").value,
+            city: el("signup-city").value,
+            diet: el("signup-diet").value,
+            allergens: parseAllergensInput(el("signup-allergens").value)
+          };
+          const addr = el("signup-address").value.trim();
+          if (addr) body.address = addr;
+          const budgetRaw = el("signup-budget").value.trim();
+          if (budgetRaw) body.default_budget = budgetRaw;
+
+          const data = await apiFetch("/api/auth/signup", {
+            method: "POST",
+            body: JSON.stringify(body)
+          });
+          setToken(data.token);
+          state.profile = data.user;
+          el("signup-password").value = "";
+          await enterApp();
+        } catch (err) {
+          showBanner("auth-error", err.message || "Sign up failed.");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Create account";
+        }
+      });
+
+      /* --- Profile modal --- */
+      function renderProfilePill() {
+        const p = state.profile;
+        if (!p) {
+          el("profile-summary-pill").textContent = "";
+          return;
+        }
+        const parts = [];
+        if (p.city) parts.push(p.city);
+        parts.push(p.diet || "unknown");
+        if (p.allergens && p.allergens.length > 0) {
+          parts.push("no " + p.allergens.join(", "));
+        }
+        if (p.default_budget) parts.push("Rs " + p.default_budget);
+        el("profile-summary-pill").textContent = parts.join(" · ");
+      }
+
+      function openProfileModal() {
+        const p = state.profile;
+        if (p) {
+          if (["veg", "jain", "eggetarian", "nonveg"].includes(p.diet)) {
+            el("prof-diet").value = p.diet;
+          }
+          if (p.city) el("prof-city").value = p.city;
+          el("prof-allergens").value = (p.allergens || []).join(", ");
+          el("prof-address").value = p.delivery_address || "";
+          el("prof-budget").value = p.default_budget || "";
+        }
+        showBanner("profile-error", "");
+        showBanner("profile-success", "");
+        el("profile-modal").classList.remove("hidden");
+      }
+
+      function closeProfileModal() {
+        el("profile-modal").classList.add("hidden");
+      }
+
+      el("open-profile-btn").addEventListener("click", openProfileModal);
+      el("close-profile-btn").addEventListener("click", closeProfileModal);
+      el("profile-modal").addEventListener("click", (evt) => {
+        if (evt.target === el("profile-modal")) closeProfileModal();
+      });
+
+      el("profile-form").addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        showBanner("profile-error", "");
+        showBanner("profile-success", "");
+        const btn = el("profile-save-btn");
+        btn.disabled = true;
+        btn.textContent = "Saving...";
+        try {
+          const body = {
+            diet: el("prof-diet").value,
+            city: el("prof-city").value,
+            allergens: parseAllergensInput(el("prof-allergens").value)
+          };
+          const addr = el("prof-address").value.trim();
+          if (addr) body.address = addr;
+          const budget = el("prof-budget").value.trim();
+          if (budget) body.default_budget = budget;
+
+          const updated = await apiFetch("/api/profile", {
+            method: "PATCH",
+            body: JSON.stringify(body)
+          });
+          state.profile = updated;
+          renderProfilePill();
+          showBanner("profile-success", "Profile updated.");
+        } catch (err) {
+          showBanner("profile-error", err.message || "Could not update profile.");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Save profile";
+        }
+      });
+
+      /* --- Cart panel --- */
+      function renderCart() {
+        const cart = state.cart;
+        const body = el("cart-body");
+        clearNode(body);
+
+        const itemCount = cart && cart.items
+          ? cart.items.reduce((sum, it) => sum + (it.quantity || 0), 0)
+          : 0;
+        el("mobile-cart-tab").textContent = itemCount > 0 ? "Cart (" + itemCount + ")" : "Cart";
+        el("cart-version-badge").textContent = "v" + (cart ? cart.version : 0);
+
+        if (!cart || !cart.items || cart.items.length === 0) {
+          body.appendChild(makeEl("p", "muted-note", "Your cart is empty. Ask Genie to find something tasty!"));
+          return;
+        }
+
+        const restRow = makeEl("div", "cart-rest");
+        restRow.appendChild(makeEl("span", "", cart.restaurant_name || cart.restaurant_id || ""));
+        if (cart.is_open_now === true) {
+          restRow.appendChild(makeEl("span", "badge badge-open", "Open"));
+        } else if (cart.is_open_now === false) {
+          restRow.appendChild(makeEl("span", "badge badge-closed", "Closed"));
+        }
+        body.appendChild(restRow);
+
+        if (cart.warnings && cart.warnings.length > 0) {
+          cart.warnings.forEach((w) => {
+            body.appendChild(makeEl("div", "banner banner-warn", w));
+          });
+        }
+
+        cart.items.forEach((item) => {
+          const row = makeEl("div", "cart-item");
+          const left = makeEl("div");
+          left.appendChild(makeEl("div", "cart-item-name", item.dish_name));
+          left.appendChild(
+            makeEl(
+              "div",
+              "cart-item-sub",
+              "Rs " + item.unit_price + " × " + item.quantity + " = Rs " + item.line_total
+            )
+          );
+          row.appendChild(left);
+
+          const controls = makeEl("div", "qty-controls");
+          const minus = makeEl("button", "qty-btn", "−");
+          minus.type = "button";
+          minus.setAttribute("aria-label", "Decrease quantity");
+          minus.disabled = state.sending;
+          minus.addEventListener("click", () => updateCartQty(item.dish_id, item.quantity - 1));
+
+          const plus = makeEl("button", "qty-btn", "+");
+          plus.type = "button";
+          plus.setAttribute("aria-label", "Increase quantity");
+          plus.disabled = state.sending;
+          plus.addEventListener("click", () => updateCartQty(item.dish_id, item.quantity + 1));
+
+          const del = makeEl("button", "qty-btn", "×");
+          del.type = "button";
+          del.setAttribute("aria-label", "Remove item");
+          del.disabled = state.sending;
+          del.addEventListener("click", () => updateCartQty(item.dish_id, 0));
+
+          controls.appendChild(minus);
+          controls.appendChild(plus);
+          controls.appendChild(del);
+          row.appendChild(controls);
+          body.appendChild(row);
+        });
+
+        const totalRow = makeEl("div", "cart-total-row");
+        totalRow.appendChild(makeEl("span", "", "Subtotal"));
+        totalRow.appendChild(makeEl("span", "", "Rs " + cart.subtotal));
+        body.appendChild(totalRow);
+      }
+
+      async function refreshCart() {
+        try {
+          state.cart = await apiFetch("/api/cart");
+          renderCart();
+        } catch (_err) {
+          /* surfaced elsewhere if auth fails */
+        }
+      }
+
+      async function updateCartQty(dishId, newQty) {
+        showBanner("global-error", "");
+        try {
+          if (newQty <= 0) {
+            state.cart = await apiFetch("/api/cart/items/" + encodeURIComponent(dishId), {
+              method: "DELETE"
+            });
+          } else {
+            state.cart = await apiFetch("/api/cart/items/" + encodeURIComponent(dishId), {
+              method: "PATCH",
+              body: JSON.stringify({ quantity: newQty })
+            });
+          }
+          // Cart changed -> clear any stale preview buttons on client
+          state.pendingConfirmation = false;
+          state.pendingAckRequired = false;
+          renderConfirmBar();
+          renderCart();
+        } catch (err) {
+          showBanner("global-error", err.message || "Could not update cart.");
+        }
+      }
+
+      /* --- Order status card --- */
+      function renderOrder() {
+        const order = state.latestOrder;
+        const body = el("order-body");
+        const badge = el("order-refresh-badge");
+        clearNode(body);
+
+        if (!order) {
+          badge.textContent = "None";
+          badge.className = "badge";
+          body.appendChild(makeEl("p", "muted-note", "No orders placed yet."));
+          return;
+        }
+
+        const terminal = order.status === "DELIVERED" || order.status === "CANCELLED";
+        badge.textContent = terminal ? order.status : "Auto-refresh 10s";
+        badge.className = "badge " + (order.status === "CANCELLED" ? "badge-closed" : order.status === "DELIVERED" ? "badge-open" : "badge-accent");
+
+        const title = makeEl("div", "cart-rest");
+        title.appendChild(makeEl("span", "", order.restaurant_name || order.restaurant_id));
+        title.appendChild(makeEl("span", "", "Rs " + order.total_amount));
+        body.appendChild(title);
+
+        body.appendChild(makeEl("div", "cart-item-sub", "Order ID: " + String(order.id).slice(0, 8) + "..."));
+        if (order.eta_minutes !== null && order.eta_minutes !== undefined) {
+          body.appendChild(makeEl("div", "cart-item-sub", "ETA: ~" + order.eta_minutes + " min · " + (order.delivery_address || "")));
+        }
+
+        const stepsWrap = makeEl("div", "order-steps");
+        if (order.status === "CANCELLED") {
+          const cancelledRow = makeEl("div", "order-step current");
+          cancelledRow.appendChild(makeEl("span", "step-dot"));
+          cancelledRow.appendChild(makeEl("span", "", "CANCELLED"));
+          stepsWrap.appendChild(cancelledRow);
+        } else {
+          const curIdx = ORDER_STEPS.indexOf(order.status);
+          ORDER_STEPS.forEach((step, idx) => {
+            const cls = idx < curIdx ? "order-step done" : idx === curIdx ? "order-step current" : "order-step";
+            const row = makeEl("div", cls);
+            row.appendChild(makeEl("span", "step-dot"));
+            row.appendChild(makeEl("span", "", step.replace(/_/g, " ")));
+            stepsWrap.appendChild(row);
+          });
+        }
+        body.appendChild(stepsWrap);
+
+        if (order.items && order.items.length > 0) {
+          order.items.forEach((it) => {
+            body.appendChild(
+              makeEl("div", "cart-item-sub", it.quantity + "× " + it.dish_name + " (Rs " + it.line_total + ")")
+            );
+          });
+        }
+
+        if (order.can_cancel) {
+          const cancelBtn = makeEl("button", "btn btn-secondary btn-sm btn-full", "Cancel order");
+          cancelBtn.type = "button";
+          cancelBtn.style.marginTop = "10px";
+          cancelBtn.addEventListener("click", async () => {
+            cancelBtn.disabled = true;
+            cancelBtn.textContent = "Cancelling...";
+            try {
+              state.latestOrder = await apiFetch("/api/orders/" + encodeURIComponent(order.id) + "/cancel", {
+                method: "POST"
+              });
+              renderOrder();
+              ensureOrderPolling();
+            } catch (err) {
+              showBanner("global-error", err.message || "Could not cancel order.");
+              cancelBtn.disabled = false;
+              cancelBtn.textContent = "Cancel order";
+            }
+          });
+          body.appendChild(cancelBtn);
+        }
+      }
+
+      function ensureOrderPolling() {
+        stopOrderPolling();
+        if (!state.latestOrder) return;
+        const st = state.latestOrder.status;
+        if (st === "DELIVERED" || st === "CANCELLED") return;
+        state.orderTimer = setInterval(async () => {
+          if (!state.token || !state.latestOrder) {
+            stopOrderPolling();
+            return;
+          }
+          try {
+            state.latestOrder = await apiFetch("/api/orders/" + encodeURIComponent(state.latestOrder.id));
+            renderOrder();
+            if (state.latestOrder.status === "DELIVERED" || state.latestOrder.status === "CANCELLED") {
+              stopOrderPolling();
+            }
+          } catch (_err) {
+            /* transient polling error ignored */
+          }
+        }, 10000);
+      }
+
+      async function refreshLatestOrder() {
+        try {
+          const list = await apiFetch("/api/orders");
+          state.latestOrder = Array.isArray(list) && list.length > 0 ? list[0] : null;
+          renderOrder();
+          ensureOrderPolling();
+        } catch (_err) {
+          /* ignore */
+        }
+      }
+
+      /* --- Chat rendering (DOM nodes with textContent only) --- */
+      function renderQuickPrompts() {
+        const bar = el("quick-prompts");
+        clearNode(bar);
+        EXAMPLE_PROMPTS.forEach((prompt) => {
+          const b = makeEl("button", "chip", prompt);
+          b.type = "button";
+          b.addEventListener("click", () => {
+            if (state.sending) return;
+            sendMessage(prompt);
+          });
+          bar.appendChild(b);
+        });
+      }
+
+      function renderConfirmBar() {
+        const bar = el("confirm-bar");
+        const active = !state.sending && (state.pendingConfirmation || state.pendingAckRequired);
+        if (!active) {
+          bar.classList.add("hidden");
+          return;
+        }
+        const totalTxt = state.pendingTotal ? " (Rs " + state.pendingTotal + ")" : "";
+        el("confirm-text").textContent = state.pendingAckRequired
+          ? "Explicit confirmation required for this total" + totalTxt + ". Place order?"
+          : "Order preview ready" + totalTxt + ". Place this order?";
+        bar.classList.remove("hidden");
+      }
+
+      function buildToolTraceNode(tools) {
+        if (!tools || tools.length === 0) return null;
+        const details = document.createElement("details");
+        details.className = "tool-trace";
+        const summary = makeEl(
+          "summary",
+          "",
+          tools.length + (tools.length === 1 ? " tool call" : " tool calls")
+        );
+        details.appendChild(summary);
+
+        tools.forEach((t) => {
+          const item = makeEl("div", "tool-item");
+          const title = makeEl("div", t.isError ? "tool-name tool-err" : "tool-name", t.name + (t.isError ? " (error)" : ""));
+          item.appendChild(title);
+          if (t.args !== undefined) {
+            item.appendChild(makeEl("div", "cart-item-sub", "args:"));
+            item.appendChild(makeEl("pre", "tool-pre", JSON.stringify(t.args, null, 2)));
+          }
+          if (t.result !== undefined) {
+            item.appendChild(makeEl("div", "cart-item-sub", "result:"));
+            item.appendChild(makeEl("pre", "tool-pre", JSON.stringify(t.result, null, 2)));
+          }
+          details.appendChild(item);
+        });
+        return details;
+      }
+
+      function renderMessages() {
+        const box = el("chat-messages");
+        clearNode(box);
+
+        if (state.messages.length === 0) {
+          const empty = makeEl("div", "empty-chat");
+          empty.appendChild(makeEl("h2", "", "What are you craving today?"));
+          empty.appendChild(
+            makeEl("p", "", "Try one of these prompts in English or Hinglish. Your diet and allergen rules are always enforced.")
+          );
+          const chips = makeEl("div", "chips");
+          EXAMPLE_PROMPTS.forEach((prompt) => {
+            const c = makeEl("button", "chip", prompt);
+            c.type = "button";
+            c.addEventListener("click", () => {
+              if (!state.sending) sendMessage(prompt);
+            });
+            chips.appendChild(c);
+          });
+          empty.appendChild(chips);
+          box.appendChild(empty);
+          return;
+        }
+
+        state.messages.forEach((m) => {
+          const wrap = makeEl("div", "msg " + (m.role === "user" ? "msg-user" : "msg-assistant"));
+          if (m.role === "assistant" && m.tools && m.tools.length > 0) {
+            const trace = buildToolTraceNode(m.tools);
+            if (trace) wrap.appendChild(trace);
+          }
+          if (m.text) {
+            wrap.appendChild(makeEl("div", "bubble", m.text));
+          } else if (m.streaming) {
+            const loading = makeEl("div", "loading-row");
+            loading.appendChild(makeEl("span", "spinner"));
+            loading.appendChild(makeEl("span", "", "Genie is working..."));
+            wrap.appendChild(loading);
+          }
+          if (m.role === "assistant" && m.meta) {
+            wrap.appendChild(makeEl("div", "msg-meta", m.meta));
+          }
+          box.appendChild(wrap);
+        });
+
+        box.scrollTop = box.scrollHeight;
+      }
+
+      function renderConversationSelect() {
+        const sel = el("conv-select");
+        clearNode(sel);
+        const newOpt = makeEl("option", "", "New conversation");
+        newOpt.value = "";
+        sel.appendChild(newOpt);
+        state.conversations.forEach((c) => {
+          const opt = makeEl("option", "", "Chat " + String(c.id).slice(0, 8) + (c.pending_confirmation || c.pending_ack_required ? " (pending)" : ""));
+          opt.value = c.id;
+          if (c.id === state.conversationId) opt.selected = true;
+          sel.appendChild(opt);
+        });
+        if (!state.conversationId) sel.value = "";
+      }
+
+      async function refreshConversations() {
+        try {
+          state.conversations = await apiFetch("/api/genie/conversations");
+          renderConversationSelect();
+        } catch (_err) {
+          /* ignore */
+        }
+      }
+
+      async function loadConversation(convId) {
+        if (!convId) {
+          startNewChat();
+          return;
+        }
+        showBanner("global-error", "");
+        try {
+          const detail = await apiFetch("/api/genie/conversations/" + encodeURIComponent(convId));
+          state.conversationId = detail.id;
+          state.pendingConfirmation = Boolean(detail.pending_confirmation);
+          state.pendingAckRequired = Boolean(detail.pending_ack_required);
+          state.pendingTotal = detail.pending_total || null;
+          const rebuilt = [];
+          let pendingTools = [];
+          (detail.messages || []).forEach((m) => {
+            if (m.role === "tool") {
+              pendingTools.push({
+                name: (m.content && m.content.name) || "tool",
+                args: m.content ? m.content.args : undefined,
+                result: m.content ? m.content.result : undefined,
+                isError: Boolean(m.content && m.content.is_error)
+              });
+            } else if (m.role === "user") {
+              pendingTools = [];
+              rebuilt.push({ role: "user", text: (m.content && m.content.text) || "" });
+            } else if (m.role === "assistant") {
+              const metaParts = [];
+              if (m.model) metaParts.push((m.provider && m.provider !== "none" ? m.provider + "/" : "") + m.model);
+              if (m.latency_ms !== null && m.latency_ms !== undefined) metaParts.push(m.latency_ms + " ms");
+              if (m.tool_calls_count !== null && m.tool_calls_count !== undefined) metaParts.push(m.tool_calls_count + " tools");
+              rebuilt.push({
+                role: "assistant",
+                text: (m.content && m.content.text) || "",
+                tools: pendingTools,
+                meta: metaParts.join(" · ")
+              });
+              pendingTools = [];
+            }
+          });
+          state.messages = rebuilt;
+          renderMessages();
+          renderConfirmBar();
+          renderConversationSelect();
+        } catch (err) {
+          showBanner("global-error", err.message || "Could not load conversation.");
+        }
+      }
+
+      function startNewChat() {
+        state.conversationId = null;
+        state.messages = [];
+        state.pendingConfirmation = false;
+        state.pendingAckRequired = false;
+        state.pendingTotal = null;
+        showBanner("global-error", "");
+        renderMessages();
+        renderConfirmBar();
+        renderConversationSelect();
+      }
+
+      /* --- Streaming chat via fetch() with Authorization header --- */
+      async function sendMessage(text) {
+        const msg = String(text || "").trim();
+        if (!msg || state.sending) return;
+
+        setMobileTab("chat");
+        showBanner("global-error", "");
+        state.sending = true;
+        state.pendingConfirmation = false;
+        state.pendingAckRequired = false;
+        el("chat-send-btn").disabled = true;
+        el("chat-send-btn").textContent = "...";
+        el("chat-input").value = "";
+        renderConfirmBar();
+        renderCart();
+
+        state.messages.push({ role: "user", text: msg });
+        const assistantMsg = { role: "assistant", text: "", tools: [], meta: "", streaming: true };
+        state.messages.push(assistantMsg);
+        renderMessages();
+
+        const reqBody = { message: msg };
+        if (state.conversationId) reqBody.conversation_id = state.conversationId;
+
+        try {
+          const resp = await fetch("/api/genie/chat", {
+            method: "POST",
+            headers: {
+              "Authorization": "Bearer " + state.token,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify(reqBody)
+          });
+
+          if (resp.status === 401) {
+            logout();
+            showBanner("auth-error", "Session expired. Please log in again.");
+            return;
+          }
+          if (!resp.ok || !resp.body) {
+            let errJson = null;
+            try { errJson = await resp.json(); } catch (_e) { /* ignore */ }
+            throw new Error(formatApiError(errJson, resp.status));
+          }
+
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buffer = "";
+
+          function handleEvent(eventName, rawData) {
+            let data = {};
+            try {
+              data = JSON.parse(rawData);
+            } catch (_e) {
+              return;
+            }
+            if (eventName === "meta") {
+              if (data.conversation_id) state.conversationId = data.conversation_id;
+            } else if (eventName === "tool_call") {
+              assistantMsg.tools.push({ name: data.name || "tool", args: data.args, result: undefined, isError: false });
+              renderMessages();
+            } else if (eventName === "tool_result") {
+              let target = null;
+              for (let i = assistantMsg.tools.length - 1; i >= 0; i -= 1) {
+                if (assistantMsg.tools[i].name === data.name && assistantMsg.tools[i].result === undefined) {
+                  target = assistantMsg.tools[i];
+                  break;
+                }
+              }
+              if (target) {
+                target.result = data.result;
+                target.isError = Boolean(data.is_error);
+              } else {
+                assistantMsg.tools.push({
+                  name: data.name || "tool",
+                  result: data.result,
+                  isError: Boolean(data.is_error)
+                });
+              }
+              if (data.name === "preview_order" && !data.is_error && data.result && data.result.total_amount) {
+                state.pendingTotal = String(data.result.total_amount);
+              }
+              renderMessages();
+            } else if (eventName === "cart") {
+              state.cart = data;
+              renderCart();
+            } else if (eventName === "text") {
+              assistantMsg.text += data.delta || "";
+              renderMessages();
+            } else if (eventName === "error") {
+              const errMsg = data.message || "Something went wrong.";
+              assistantMsg.text = assistantMsg.text ? assistantMsg.text + "\n" + errMsg : errMsg;
+              showBanner("global-error", errMsg);
+              renderMessages();
+            } else if (eventName === "done") {
+              assistantMsg.streaming = false;
+              if (data.conversation_id) state.conversationId = data.conversation_id;
+              state.pendingConfirmation = Boolean(data.pending_confirmation);
+              state.pendingAckRequired = Boolean(data.pending_ack_required);
+              const metaParts = [];
+              if (data.model) {
+                metaParts.push((data.provider && data.provider !== "none" ? data.provider + "/" : "") + data.model);
+              }
+              if (data.latency_ms !== undefined) metaParts.push(data.latency_ms + " ms");
+              if (data.tool_calls_count !== undefined) metaParts.push(data.tool_calls_count + " tools");
+              if (data.llm_calls !== undefined) metaParts.push(data.llm_calls + " llm");
+              assistantMsg.meta = metaParts.join(" · ");
+              if (data.order_placed) {
+                refreshLatestOrder();
+                refreshCart();
+              }
+              renderMessages();
+            }
+          }
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split(/\r?\n\r?\n/);
+            buffer = blocks.pop() || "";
+            for (const block of blocks) {
+              let evName = "message";
+              const dataLines = [];
+              for (const line of block.split(/\r?\n/)) {
+                if (line.startsWith("event:")) {
+                  evName = line.slice(6).trim();
+                } else if (line.startsWith("data:")) {
+                  dataLines.push(line.slice(5).trim());
+                }
+              }
+              if (dataLines.length > 0) {
+                handleEvent(evName, dataLines.join("\n"));
+              }
+            }
+          }
+          if (buffer.trim()) {
+            let evName = "message";
+            const dataLines = [];
+            for (const line of buffer.split(/\r?\n/)) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+            }
+            if (dataLines.length > 0) handleEvent(evName, dataLines.join("\n"));
+          }
+        } catch (err) {
+          assistantMsg.streaming = false;
+          const msgText = err.message || "Unable to reach Genie.";
+          if (!assistantMsg.text) assistantMsg.text = msgText;
+          showBanner("global-error", msgText);
+          renderMessages();
+        } finally {
+          assistantMsg.streaming = false;
+          state.sending = false;
+          el("chat-send-btn").disabled = false;
+          el("chat-send-btn").textContent = "Send";
+          renderConfirmBar();
+          renderCart();
+          refreshConversations();
+        }
+      }
+
+      /* --- Controls --- */
+      el("chat-form").addEventListener("submit", (evt) => {
+        evt.preventDefault();
+        sendMessage(el("chat-input").value);
+      });
+      el("chat-input").addEventListener("keydown", (evt) => {
+        if (evt.key === "Enter" && !evt.shiftKey) {
+          evt.preventDefault();
+          sendMessage(el("chat-input").value);
+        }
+      });
+      el("confirm-yes-btn").addEventListener("click", () => sendMessage("yes"));
+      el("confirm-no-btn").addEventListener("click", () => sendMessage("no"));
+      el("new-chat-btn").addEventListener("click", startNewChat);
+      el("conv-select").addEventListener("change", (evt) => loadConversation(evt.target.value));
+      el("logout-btn").addEventListener("click", logout);
+
+      document.querySelectorAll(".mobile-tab").forEach((btn) => {
+        btn.addEventListener("click", () => setMobileTab(btn.getAttribute("data-tab-btn")));
+      });
+
+      /* --- Bootstrap --- */
+      async function enterApp() {
+        el("auth-view").classList.add("hidden");
+        el("app-view").classList.remove("hidden");
+        renderQuickPrompts();
+        renderMessages();
+        renderConfirmBar();
+        if (!state.profile) {
+          state.profile = await apiFetch("/api/profile");
+        }
+        renderProfilePill();
+        await Promise.all([refreshCart(), refreshLatestOrder(), refreshConversations()]);
+      }
+
+      if (state.token) {
+        enterApp().catch(() => {
+          logout();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

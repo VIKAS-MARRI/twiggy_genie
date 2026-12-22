@@ -18,11 +18,12 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from psycopg import errors as pg_errors
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
@@ -61,6 +62,13 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Twiggy Genie API", version="0.5.0", lifespan=lifespan)
+
+INDEX_HTML_PATH = Path(__file__).resolve().parent / "index.html"
+
+
+@app.get("/", include_in_schema=False)
+def serve_index() -> FileResponse:
+    return FileResponse(INDEX_HTML_PATH, media_type="text/html")
 
 
 @app.exception_handler(RequestValidationError)

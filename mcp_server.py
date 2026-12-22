@@ -15,6 +15,7 @@ Security invariants:
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -26,6 +27,7 @@ from fastapi import HTTPException
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import StrictInt
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -128,6 +130,73 @@ mcp_server = MCPServer(
 )
 
 
+# Optional parameters where a client (e.g. Groq) sending explicit JSON null
+# should be stripped so the parameter falls back to its default. Required
+# parameters (dish_id, restaurant_id, confirmation_id, order_id) are NEVER stripped.
+_OPTIONAL_NULLABLE_ARGS: dict[str, frozenset[str]] = {
+    "search_restaurants": frozenset(
+        {
+            "q",
+            "cuisine",
+            "veg",
+            "max_price",
+            "min_rating",
+            "spice_min",
+            "spice_max",
+            "max_eta",
+            "include_closed",
+            "limit",
+            "offset",
+        }
+    ),
+    "get_menu": frozenset(
+        {"q", "veg", "max_price", "spice_min", "spice_max", "max_eta"}
+    ),
+    "add_to_cart": frozenset({"quantity"}),
+    "preview_order": frozenset({"acknowledge_total"}),
+}
+
+
+def _strip_null_optional_tool_args(body: bytes) -> bytes:
+    """Strip explicit null values from optional MCP tools/call arguments."""
+    if not body:
+        return body
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return body
+
+    changed = False
+
+    def _clean_item(item: Any) -> None:
+        nonlocal changed
+        if not isinstance(item, dict) or item.get("method") != "tools/call":
+            return
+        params = item.get("params")
+        if not isinstance(params, dict):
+            return
+        tool_name = params.get("name")
+        optional_keys = _OPTIONAL_NULLABLE_ARGS.get(tool_name) if isinstance(tool_name, str) else None
+        args = params.get("arguments")
+        if not optional_keys or not isinstance(args, dict):
+            return
+        to_drop = [k for k, v in args.items() if k in optional_keys and v is None]
+        if to_drop:
+            for k in to_drop:
+                args.pop(k, None)
+            changed = True
+
+    if isinstance(payload, dict):
+        _clean_item(payload)
+    elif isinstance(payload, list):
+        for entry in payload:
+            _clean_item(entry)
+
+    if not changed:
+        return body
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
 @mcp_server.tool(
     name="search_restaurants",
     description=(
@@ -145,12 +214,12 @@ async def search_restaurants(
     veg: VegFilter | None = None,
     max_price: str | None = None,
     min_rating: str | None = None,
-    spice_min: int | None = None,
-    spice_max: int | None = None,
-    max_eta: int | None = None,
+    spice_min: StrictInt | None = None,
+    spice_max: StrictInt | None = None,
+    max_eta: StrictInt | None = None,
     include_closed: bool = False,
-    limit: int = 50,
-    offset: int = 0,
+    limit: StrictInt = 50,
+    offset: StrictInt = 0,
 ) -> SearchResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
@@ -188,9 +257,9 @@ async def get_menu(
     q: str | None = None,
     veg: VegFilter | None = None,
     max_price: str | None = None,
-    spice_min: int | None = None,
-    spice_max: int | None = None,
-    max_eta: int | None = None,
+    spice_min: StrictInt | None = None,
+    spice_max: StrictInt | None = None,
+    max_eta: StrictInt | None = None,
 ) -> MenuResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
@@ -219,7 +288,7 @@ async def get_menu(
         "and bumps cart version on every change."
     ),
 )
-async def add_to_cart(dish_id: str, quantity: int = 1) -> CartResponse:
+async def add_to_cart(dish_id: str, quantity: StrictInt = 1) -> CartResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
     return await anyio.to_thread.run_sync(
@@ -374,7 +443,35 @@ class _BearerAuthMCPASGI:
 
         token = _current_user_var.set(user)
         try:
-            await self._app(scope, receive, send)
+            if scope.get("method") == "POST":
+                chunks: list[bytes] = []
+                while True:
+                    message = await receive()
+                    if message["type"] == "http.disconnect":
+                        return
+                    chunks.append(message.get("body", b""))
+                    if not message.get("more_body", False):
+                        break
+                raw_body = b"".join(chunks)
+                clean_body = _strip_null_optional_tool_args(raw_body)
+                if clean_body is not raw_body:
+                    new_headers = [
+                        (k, v) for k, v in scope.get("headers", []) if k.lower() != b"content-length"
+                    ]
+                    new_headers.append((b"content-length", str(len(clean_body)).encode("latin-1")))
+                    scope = {**scope, "headers": new_headers}
+                sent = False
+
+                async def _replay_receive() -> dict[str, Any]:
+                    nonlocal sent
+                    if not sent:
+                        sent = True
+                        return {"type": "http.request", "body": clean_body, "more_body": False}
+                    return await receive()
+
+                await self._app(scope, _replay_receive, send)
+            else:
+                await self._app(scope, receive, send)
         finally:
             _current_user_var.reset(token)
 

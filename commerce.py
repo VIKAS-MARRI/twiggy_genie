@@ -123,6 +123,15 @@ class MenuResponse(BaseModel):
     dishes: list[DishResponse]
 
 
+def _validate_strict_quantity(v: Any, *, allow_zero: bool = False) -> int:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise ValueError("quantity must be an integer")
+    low = 0 if allow_zero else 1
+    if v < low or v > MAX_ITEM_QUANTITY:
+        raise ValueError(f"quantity must be between {low} and {MAX_ITEM_QUANTITY}")
+    return v
+
+
 class CartItemAddRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -136,11 +145,21 @@ class CartItemAddRequest(BaseModel):
             raise ValueError("dish_id must be a non-empty string")
         return v.strip()
 
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def _strict_qty(cls, v: Any) -> int:
+        return _validate_strict_quantity(v, allow_zero=False)
+
 
 class CartItemUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     quantity: int = Field(ge=1, le=MAX_ITEM_QUANTITY)
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def _strict_qty(cls, v: Any) -> int:
+        return _validate_strict_quantity(v, allow_zero=False)
 
 
 class CartItemResponse(BaseModel):
@@ -357,12 +376,12 @@ def search_restaurants_for_user(
         )
 
     veg_filter = _validate_veg_filter(veg)
-    if spice_min is not None and (spice_min < 0 or spice_min > 5):
+    if isinstance(spice_min, bool) or (spice_min is not None and (spice_min < 0 or spice_min > 5)):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="spice_min must be between 0 and 5",
         )
-    if spice_max is not None and (spice_max < 0 or spice_max > 5):
+    if isinstance(spice_max, bool) or (spice_max is not None and (spice_max < 0 or spice_max > 5)):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="spice_max must be between 0 and 5",
@@ -372,17 +391,17 @@ def search_restaurants_for_user(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="spice_min cannot be greater than spice_max",
         )
-    if max_eta is not None and max_eta <= 0:
+    if isinstance(max_eta, bool) or (max_eta is not None and max_eta <= 0):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="max_eta must be greater than 0",
         )
-    if limit < 1 or limit > 120:
+    if isinstance(limit, bool) or limit < 1 or limit > 120:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="limit must be between 1 and 120",
         )
-    if offset < 0:
+    if isinstance(offset, bool) or offset < 0:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="offset must be 0 or greater",
@@ -877,6 +896,12 @@ def add_or_set_cart_item_for_user(
             "dish_id must be a non-empty string.",
         )
 
+    if isinstance(quantity, bool) or not isinstance(quantity, int):
+        raise _guardrail_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_quantity",
+            "Quantity must be an integer.",
+        )
     if set_exact and quantity == 0:
         return remove_cart_item_for_user(current_user, target_dish_id, now=now)
 

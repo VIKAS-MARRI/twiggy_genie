@@ -337,11 +337,11 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       background: #fff;
-      font-size: 0.8rem;
+      font-size: 0.79rem;
       overflow: hidden;
     }
     .tool-trace summary {
-      padding: 6px 10px;
+      padding: 5px 10px;
       cursor: pointer;
       font-weight: 600;
       color: var(--text-muted);
@@ -351,11 +351,44 @@
     .tool-trace summary::-webkit-details-marker { display: none; }
     .tool-trace summary::before { content: "▸ "; color: var(--accent); }
     .tool-trace[open] summary::before { content: "▾ "; }
-    .tool-item {
+    .tool-trace-body {
       border-top: 1px solid var(--border);
-      padding: 8px 10px;
+      padding: 6px 10px 8px;
     }
-    .tool-name { font-weight: 700; color: var(--text); }
+    .tool-steps {
+      margin: 0;
+      padding: 0 0 0 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      color: var(--text);
+    }
+    .tool-step-line {
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .tool-tech-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-top: 8px;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .tool-tech-panel {
+      margin-top: 6px;
+      border-top: 1px dashed var(--border);
+      padding-top: 6px;
+    }
+    .tool-item {
+      padding: 6px 0;
+    }
+    .tool-item + .tool-item {
+      border-top: 1px solid var(--border);
+    }
+    .tool-name { font-weight: 700; color: var(--text); font-size: 0.76rem; }
     .tool-err { color: var(--red); }
     .tool-pre {
       margin: 4px 0 0;
@@ -363,7 +396,7 @@
       background: var(--bg);
       border-radius: 6px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.74rem;
+      font-size: 0.73rem;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
       max-height: 180px;
@@ -751,7 +784,7 @@
         <div class="chat-composer">
           <div id="quick-prompts" class="quick-prompts"></div>
           <div id="voice-bar" class="voice-bar">
-            <select id="voice-lang" class="voice-lang" aria-label="Voice language">
+            <select id="voice-lang" class="voice-lang" aria-label="Mic language">
               <option value="en-IN">English / Hinglish (en-IN)</option>
               <option value="hi-IN">Hindi (hi-IN)</option>
             </select>
@@ -759,6 +792,9 @@
               <input id="voice-tts-toggle" type="checkbox">
               <span>Read replies aloud</span>
             </label>
+            <select id="voice-picker" class="voice-lang" aria-label="Read-aloud voice" title="Preferred read-aloud voice">
+              <option value="">Auto (best en-IN / hi-IN)</option>
+            </select>
             <span id="voice-note" class="muted-note hidden"></span>
             <span id="voice-status" class="voice-status hidden" aria-live="polite"></span>
           </div>
@@ -851,6 +887,8 @@
       "use strict";
 
       const TOKEN_KEY = "twiggy_genie_token";
+      const VOICE_CHOICE_KEY = "twiggy_genie_tts_voice";
+      const TTS_RATE = 0.95;
       const ORDER_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
       const EXAMPLE_PROMPTS = [
         "Order something spicy under 300 that arrives in 30 minutes, no peanuts",
@@ -880,7 +918,10 @@
         recognition: null,
         speechPrefix: "",
         finalTranscript: "",
-        availableVoices: []
+        availableVoices: [],
+        selectedVoiceKey: sessionStorage.getItem(VOICE_CHOICE_KEY) || "",
+        speechRunId: 0,
+        speaking: false
       };
 
       const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
@@ -1410,21 +1451,192 @@
         bar.classList.remove("hidden");
       }
 
-      function buildToolTraceNode(tools) {
+      function formatRsCompact(val) {
+        if (val === null || val === undefined || val === "") return "";
+        const s = String(val).replace(/^Rs\.?\s*/i, "").replace(/₹\s*/g, "").trim();
+        if (/^\d+\.\d{2}$/.test(s) && s.endsWith(".00")) return s.slice(0, -3);
+        return s;
+      }
+
+      function shortToolError(result) {
+        let raw = "";
+        if (typeof result === "string") {
+          raw = result;
+        } else if (result && typeof result === "object") {
+          if (typeof result.message === "string") raw = result.message;
+          else if (typeof result.error === "string") raw = result.error;
+          else if (typeof result.detail === "string") raw = result.detail;
+        }
+        raw = raw.replace(/^\[[A-Z0-9_]+\]\s*/i, "").replace(/\s+/g, " ").trim();
+        if (raw.length > 90) raw = raw.slice(0, 87) + "...";
+        return raw;
+      }
+
+      function findDishNameInCart(res, dishId) {
+        if (!res || !Array.isArray(res.items) || res.items.length === 0) return "";
+        if (dishId) {
+          const hit = res.items.find((it) => it && it.dish_id === dishId);
+          if (hit && hit.dish_name) return String(hit.dish_name);
+        }
+        if (res.items.length === 1 && res.items[0] && res.items[0].dish_name) {
+          return String(res.items[0].dish_name);
+        }
+        return "";
+      }
+
+      function formatToolStep(t) {
+        const name = String((t && t.name) || "tool");
+        const args = (t && t.args && typeof t.args === "object") ? t.args : {};
+        const res = (t && t.result && typeof t.result === "object") ? t.result : null;
+        let label = "";
+
+        if (name === "search_restaurants") {
+          const filters = [];
+          if (args.veg) filters.push(String(args.veg));
+          if (args.cuisine) filters.push(String(args.cuisine));
+          if (args.q) filters.push(String(args.q));
+          if (args.max_price !== undefined && args.max_price !== null && String(args.max_price) !== "") {
+            filters.push("under Rs " + formatRsCompact(args.max_price));
+          }
+          if (args.spice_min !== undefined && args.spice_min !== null) {
+            filters.push(Number(args.spice_min) >= 3 ? "spicy" : "spice " + args.spice_min + "+");
+          }
+          if (args.spice_max !== undefined && args.spice_max !== null) {
+            filters.push(Number(args.spice_max) <= 2 ? "mild" : "spice up to " + args.spice_max);
+          }
+          if (args.max_eta !== undefined && args.max_eta !== null) {
+            filters.push("under " + args.max_eta + " min");
+          }
+          if (args.min_rating !== undefined && args.min_rating !== null && String(args.min_rating) !== "") {
+            filters.push(String(args.min_rating) + "+ stars");
+          }
+          label = filters.length > 0
+            ? "Searched restaurants: " + filters.join(", ")
+            : "Searched restaurants";
+          if (!t.isError && res) {
+            if (typeof res.total === "number") {
+              label += " (" + res.total + " found)";
+            } else if (Array.isArray(res.restaurants)) {
+              label += " (" + res.restaurants.length + " found)";
+            }
+          }
+        } else if (name === "get_menu") {
+          const restName = res && res.restaurant && res.restaurant.name ? String(res.restaurant.name) : "restaurant";
+          const filters = [];
+          if (args.q) filters.push(String(args.q));
+          if (args.veg) filters.push(String(args.veg));
+          if (args.max_price !== undefined && args.max_price !== null && String(args.max_price) !== "") {
+            filters.push("under Rs " + formatRsCompact(args.max_price));
+          }
+          label = "Checked menu: " + restName + (filters.length > 0 ? " (" + filters.join(", ") + ")" : "");
+        } else if (name === "add_to_cart") {
+          const qty = (args.quantity !== undefined && args.quantity !== null) ? Number(args.quantity) : 1;
+          if (qty === 0) {
+            label = "Removed item from cart";
+          } else {
+            const dishName = findDishNameInCart(res, args.dish_id) || "item";
+            const qtySuffix = qty > 1 ? " x" + qty : "";
+            label = "Added " + dishName + qtySuffix + " to cart";
+          }
+        } else if (name === "view_cart") {
+          if (res && Array.isArray(res.items)) {
+            if (res.items.length === 0) {
+              label = "Checked cart: empty";
+            } else {
+              const count = res.items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+              const totalPart = res.subtotal !== undefined && res.subtotal !== null
+                ? ", Rs " + formatRsCompact(res.subtotal)
+                : "";
+              label = "Checked cart: " + count + (count === 1 ? " item" : " items") + totalPart;
+            }
+          } else {
+            label = "Checked cart";
+          }
+        } else if (name === "preview_order") {
+          if (res && res.total_amount !== undefined && res.total_amount !== null) {
+            label = "Prepared order preview: Rs " + formatRsCompact(res.total_amount);
+            if (res.requires_acknowledgement && !res.acknowledged) {
+              label += " (needs confirmation)";
+            }
+          } else {
+            label = "Prepared order preview";
+          }
+        } else if (name === "place_order") {
+          if (res && res.total_amount !== undefined && res.total_amount !== null) {
+            label = "Placed order: Rs " + formatRsCompact(res.total_amount);
+          } else {
+            label = "Placed order";
+          }
+        } else if (name === "track_order") {
+          if (res && res.status) {
+            label = "Checked order status: " + String(res.status).replace(/_/g, " ").toLowerCase();
+          } else {
+            label = "Checked order status";
+          }
+        } else if (name === "cancel_order") {
+          label = "Cancelled order";
+        } else {
+          label = name.replace(/_/g, " ");
+          label = label.charAt(0).toUpperCase() + label.slice(1);
+        }
+
+        if (t && t.isError) {
+          const errText = shortToolError(t.result);
+          const failedLabel = label
+            .replace(/^Searched /, "Could not search ")
+            .replace(/^Checked /, "Could not check ")
+            .replace(/^Added /, "Could not add ")
+            .replace(/^Removed /, "Could not remove ")
+            .replace(/^Prepared /, "Could not prepare ")
+            .replace(/^Placed /, "Could not place ")
+            .replace(/^Cancelled /, "Could not cancel ");
+          const prefix = failedLabel === label ? label + " failed" : failedLabel;
+          return errText ? prefix + ": " + errText : prefix;
+        }
+        return label;
+      }
+
+      function buildToolTraceNode(msg) {
+        const tools = msg && msg.tools;
         if (!tools || tools.length === 0) return null;
         const details = document.createElement("details");
         details.className = "tool-trace";
-        const summary = makeEl(
-          "summary",
-          "",
-          tools.length + (tools.length === 1 ? " tool call" : " tool calls")
-        );
-        details.appendChild(summary);
+        details.open = Boolean(msg.traceOpen);
+        details.addEventListener("toggle", () => {
+          msg.traceOpen = details.open;
+        });
 
+        const errCount = tools.filter((t) => t && t.isError).length;
+        const countLabel = tools.length + (tools.length === 1 ? " step" : " steps");
+        const summaryText = errCount > 0 ? countLabel + " (" + errCount + " failed)" : countLabel;
+        details.appendChild(makeEl("summary", "", summaryText));
+
+        const body = makeEl("div", "tool-trace-body");
+        const list = makeEl("ul", "tool-steps");
+        tools.forEach((t) => {
+          const li = makeEl(
+            "li",
+            t && t.isError ? "tool-step-line tool-err" : "tool-step-line",
+            formatToolStep(t)
+          );
+          list.appendChild(li);
+        });
+        body.appendChild(list);
+
+        const techLabel = makeEl("label", "tool-tech-toggle");
+        const techCheck = document.createElement("input");
+        techCheck.type = "checkbox";
+        techCheck.checked = Boolean(msg.showTechDetails);
+        techLabel.appendChild(techCheck);
+        techLabel.appendChild(makeEl("span", "", "Technical details"));
+        body.appendChild(techLabel);
+
+        const techPanel = makeEl("div", msg.showTechDetails ? "tool-tech-panel" : "tool-tech-panel hidden");
         tools.forEach((t) => {
           const item = makeEl("div", "tool-item");
-          const title = makeEl("div", t.isError ? "tool-name tool-err" : "tool-name", t.name + (t.isError ? " (error)" : ""));
-          item.appendChild(title);
+          item.appendChild(
+            makeEl("div", t && t.isError ? "tool-name tool-err" : "tool-name", t.name + (t.isError ? " (error)" : ""))
+          );
           if (t.args !== undefined) {
             item.appendChild(makeEl("div", "cart-item-sub", "args:"));
             item.appendChild(makeEl("pre", "tool-pre", JSON.stringify(t.args, null, 2)));
@@ -1433,8 +1645,16 @@
             item.appendChild(makeEl("div", "cart-item-sub", "result:"));
             item.appendChild(makeEl("pre", "tool-pre", JSON.stringify(t.result, null, 2)));
           }
-          details.appendChild(item);
+          techPanel.appendChild(item);
         });
+        body.appendChild(techPanel);
+
+        techCheck.addEventListener("change", () => {
+          msg.showTechDetails = Boolean(techCheck.checked);
+          techPanel.classList.toggle("hidden", !msg.showTechDetails);
+        });
+
+        details.appendChild(body);
         return details;
       }
 
@@ -1465,7 +1685,7 @@
         state.messages.forEach((m) => {
           const wrap = makeEl("div", "msg " + (m.role === "user" ? "msg-user" : "msg-assistant"));
           if (m.role === "assistant" && m.tools && m.tools.length > 0) {
-            const trace = buildToolTraceNode(m.tools);
+            const trace = buildToolTraceNode(m);
             if (trace) wrap.appendChild(trace);
           }
           if (m.text) {
@@ -1543,7 +1763,9 @@
                 role: "assistant",
                 text: (m.content && m.content.text) || "",
                 tools: pendingTools,
-                meta: metaParts.join(" · ")
+                meta: metaParts.join(" · "),
+                traceOpen: false,
+                showTechDetails: false
               });
               pendingTools = [];
             }
@@ -1585,6 +1807,65 @@
         node.classList.toggle("listening", Boolean(isListening));
       }
 
+      function normalizeVoiceLang(lang) {
+        return String(lang || "").trim().toLowerCase().replace(/_/g, "-");
+      }
+
+      function getVoiceKey(v) {
+        return String((v && (v.voiceURI || v.name)) || "");
+      }
+
+      function voiceQualityScore(v) {
+        const label = String(((v && v.name) || "") + " " + ((v && v.voiceURI) || "")).toLowerCase();
+        let score = 0;
+        if (label.includes("natural")) score += 4;
+        if (label.includes("online")) score += 2;
+        if (v && v.localService === false) score += 1;
+        if (label.includes("neural") || label.includes("google")) score += 1;
+        return score;
+      }
+
+      function getIndianVoices(voices) {
+        return (voices || [])
+          .filter((v) => {
+            const l = normalizeVoiceLang(v && v.lang);
+            return l === "en-in" || l === "hi-in";
+          })
+          .slice()
+          .sort((a, b) => {
+            const la = normalizeVoiceLang(a.lang);
+            const lb = normalizeVoiceLang(b.lang);
+            if (la !== lb) return la === "en-in" ? -1 : 1;
+            const diff = voiceQualityScore(b) - voiceQualityScore(a);
+            if (diff !== 0) return diff;
+            return String(a.name || "").localeCompare(String(b.name || ""));
+          });
+      }
+
+      function renderVoicePicker() {
+        const picker = el("voice-picker");
+        if (!picker) return;
+        clearNode(picker);
+        const autoOpt = makeEl("option", "", "Auto (best en-IN / hi-IN)");
+        autoOpt.value = "";
+        picker.appendChild(autoOpt);
+
+        const indianVoices = getIndianVoices(state.availableVoices);
+        let foundSaved = state.selectedVoiceKey === "";
+        indianVoices.forEach((v) => {
+          const langTag = normalizeVoiceLang(v.lang) === "hi-in" ? "hi-IN" : "en-IN";
+          const key = getVoiceKey(v);
+          const opt = makeEl("option", "", v.name + " (" + langTag + ")");
+          opt.value = key;
+          if (key && key === state.selectedVoiceKey) {
+            opt.selected = true;
+            foundSaved = true;
+          }
+          picker.appendChild(opt);
+        });
+        picker.value = foundSaved ? state.selectedVoiceKey : "";
+      }
+
       function loadVoices() {
         if (!hasSpeechSynthesis) return;
         try {
@@ -1592,23 +1873,63 @@
         } catch (_err) {
           state.availableVoices = [];
         }
+        renderVoicePicker();
+      }
+
+      function detectReplyLang(text) {
+        // Devanagari script -> hi-IN; Roman Hinglish or English -> en-IN.
+        return /[\u0900-\u097F]/.test(String(text || "")) ? "hi-IN" : "en-IN";
       }
 
       function pickVoiceForLang(lang) {
         const voices = state.availableVoices || [];
-        const wanted = String(lang || "en-IN").toLowerCase();
+        const wanted = normalizeVoiceLang(lang || "en-IN");
         const shortLang = wanted.split("-")[0];
-        return (
-          voices.find((v) => String(v.lang || "").toLowerCase() === wanted) ||
-          voices.find((v) => String(v.lang || "").toLowerCase().replace("_", "-") === wanted) ||
-          voices.find((v) => String(v.lang || "").toLowerCase().startsWith(shortLang + "-in")) ||
-          voices.find((v) => String(v.lang || "").toLowerCase().startsWith(shortLang)) ||
-          null
-        );
+
+        if (state.selectedVoiceKey) {
+          const chosen = voices.find((v) => getVoiceKey(v) === state.selectedVoiceKey);
+          if (chosen && normalizeVoiceLang(chosen.lang) === wanted) {
+            return chosen;
+          }
+        }
+
+        const exactMatches = voices
+          .filter((v) => normalizeVoiceLang(v && v.lang) === wanted)
+          .slice()
+          .sort((a, b) => voiceQualityScore(b) - voiceQualityScore(a));
+        if (exactMatches.length > 0) return exactMatches[0];
+
+        const indianSameShort = voices
+          .filter((v) => normalizeVoiceLang(v && v.lang).startsWith(shortLang + "-in"))
+          .slice()
+          .sort((a, b) => voiceQualityScore(b) - voiceQualityScore(a));
+        if (indianSameShort.length > 0) return indianSameShort[0];
+
+        const sameShort = voices
+          .filter((v) => normalizeVoiceLang(v && v.lang).startsWith(shortLang))
+          .slice()
+          .sort((a, b) => voiceQualityScore(b) - voiceQualityScore(a));
+        return sameShort[0] || null;
+      }
+
+      function dedupeOrderPreviewForSpeech(raw) {
+        let txt = String(raw || "");
+        // Keep only the last Order preview block if more than one appears in a reply.
+        const previewMatches = txt.match(/Order preview:[\s\S]*?(?=\n\s*Order placed!|\n\s*Order preview:|$)/gi);
+        if (previewMatches && previewMatches.length > 1) {
+          const keep = previewMatches[previewMatches.length - 1];
+          let seen = 0;
+          txt = txt.replace(/Order preview:[\s\S]*?(?=\n\s*Order placed!|\n\s*Order preview:|$)/gi, () => {
+            seen += 1;
+            return seen === previewMatches.length ? keep : " ";
+          });
+        }
+        return txt;
       }
 
       function cleanTextForSpeech(raw) {
-        let txt = String(raw || "");
+        let txt = dedupeOrderPreviewForSpeech(raw);
+        // Strip markdown code blocks, inline code, links, headings, bullets, quotes, tables.
         txt = txt.replace(/```[\s\S]*?```/g, " ");
         txt = txt.replace(/`([^`]*)`/g, "$1");
         txt = txt.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
@@ -1618,17 +1939,57 @@
         txt = txt.replace(/^\s*\|?[-: ]+\|[-:| ]*\s*$/gm, " ");
         txt = txt.replace(/\|/g, ", ");
         txt = txt.replace(/(\*\*|__|~~|\*|_)/g, "");
+        // Drop emojis and variation selectors.
         try {
           txt = txt.replace(/\p{Extended_Pictographic}/gu, " ");
         } catch (_err) {
           txt = txt.replace(/[\u2600-\u27BF\uD83C-\uDBFF\uDC00-\uDFFF]/g, " ");
         }
         txt = txt.replace(/[\uFE0F\u200D]/g, "");
+        // Drop dish IDs (e.g. D2101) and restaurant IDs (e.g. R007).
+        txt = txt.replace(/\(\s*(?:id\s*:\s*)?(?:D\d{3,6}|R\d{2,6})\s*\)/gi, " ");
+        txt = txt.replace(/\[\s*(?:id\s*:\s*)?(?:D\d{3,6}|R\d{2,6})\s*\]/gi, " ");
+        txt = txt.replace(/\b(?:dish|restaurant)\s*id\s*:?\s*(?:D\d{3,6}|R\d{2,6})\b/gi, " ");
+        txt = txt.replace(/\b(?:D\d{3,6}|R\d{2,6})\b/g, " ");
+        // Expand currency, ETA, minutes, and quantity prefixes for natural speech.
+        txt = txt.replace(/(?:₹|\bRs\.?)\s*(\d+(?:,\d+)*)(?:\.00\b|(\.\d{1,2})\b)?/gi, (_m, whole, dec) => {
+          return whole + (dec || "") + " rupees";
+        });
+        txt = txt.replace(/₹/g, " rupees ");
+        txt = txt.replace(/\bRs\.?(?=\s|$|[.,;:!?])/gi, "rupees");
+        txt = txt.replace(/\bETA\b/gi, "delivery time");
+        txt = txt.replace(/~\s*(\d+)/g, "$1");
+        txt = txt.replace(/\bmins?\.?\b/gi, "minutes");
+        txt = txt.replace(/\b(\d+)x(?=\s)/gi, "$1");
+        // Turn newlines into pauses without breaking sentences that already have punctuation.
+        txt = txt.replace(/(?:\s*\r?\n\s*)+/g, ". ");
+        txt = txt.replace(/:\s*\./g, ": ");
+        txt = txt.replace(/([.!?।॥,])(?:\s*\.)+/g, "$1");
+        txt = txt.replace(/(?:\.\s*){2,}/g, ". ");
+        txt = txt.replace(/\(\s*\)/g, " ");
+        txt = txt.replace(/\s+([,.;:!?।॥])/g, "$1");
         txt = txt.replace(/\s+/g, " ").trim();
         return txt;
       }
 
+      function splitIntoSentences(cleanedText) {
+        const rawParts = String(cleanedText || "").split(/(?<=[.!?।॥])\s+/);
+        const seen = new Set();
+        const sentences = [];
+        rawParts.forEach((part) => {
+          const s = part.trim();
+          if (!s || !/[A-Za-z0-9\u0900-\u097F]/.test(s)) return;
+          const key = s.toLowerCase().replace(/[^a-z0-9\u0900-\u097F]+/g, " ").trim();
+          if (!key || seen.has(key)) return;
+          seen.add(key);
+          sentences.push(s);
+        });
+        return sentences;
+      }
+
       function stopSpeaking() {
+        state.speechRunId += 1;
+        state.speaking = false;
         if (!hasSpeechSynthesis) return;
         try {
           window.speechSynthesis.cancel();
@@ -1637,21 +1998,47 @@
         }
       }
 
-      function speakReply(rawText) {
+      function speakReply(rawText, msgObj) {
         if (!hasSpeechSynthesis || !state.ttsEnabled) return;
+        if (msgObj && msgObj._spoken) return;
         const cleaned = cleanTextForSpeech(rawText);
-        if (!cleaned) return;
+        const sentences = splitIntoSentences(cleaned);
+        if (sentences.length === 0) return;
+
+        if (msgObj) msgObj._spoken = true;
         stopSpeaking();
-        try {
-          const utter = new window.SpeechSynthesisUtterance(cleaned);
-          utter.lang = state.voiceLang;
-          const voice = pickVoiceForLang(state.voiceLang);
-          if (voice) utter.voice = voice;
-          utter.rate = 1.0;
-          window.speechSynthesis.speak(utter);
-        } catch (_err) {
-          /* ignore speech synthesis errors */
+        const runId = state.speechRunId;
+        const targetLang = detectReplyLang(rawText);
+        const voice = pickVoiceForLang(targetLang);
+        state.speaking = true;
+
+        function speakNext(index) {
+          if (runId !== state.speechRunId || !state.ttsEnabled || index >= sentences.length) {
+            if (runId === state.speechRunId) state.speaking = false;
+            return;
+          }
+          try {
+            const utter = new window.SpeechSynthesisUtterance(sentences[index]);
+            utter.lang = targetLang;
+            if (voice) utter.voice = voice;
+            utter.rate = TTS_RATE;
+            utter.onend = () => {
+              if (runId === state.speechRunId && state.ttsEnabled) {
+                speakNext(index + 1);
+              }
+            };
+            utter.onerror = () => {
+              if (runId === state.speechRunId && state.ttsEnabled) {
+                speakNext(index + 1);
+              }
+            };
+            window.speechSynthesis.speak(utter);
+          } catch (_err) {
+            if (runId === state.speechRunId) state.speaking = false;
+          }
         }
+
+        speakNext(0);
       }
 
       function updateMicButtonUI() {
@@ -1773,6 +2160,7 @@
         const langSel = el("voice-lang");
         const ttsWrap = el("voice-tts-wrap");
         const ttsToggle = el("voice-tts-toggle");
+        const voicePicker = el("voice-picker");
         const note = el("voice-note");
 
         if (hasSpeechSynthesis) {
@@ -1788,6 +2176,7 @@
           micBtn.classList.add("hidden");
           langSel.classList.add("hidden");
           ttsWrap.classList.add("hidden");
+          voicePicker.classList.add("hidden");
           note.textContent = "Voice input and read-aloud are not supported in this browser — try Chrome or Edge.";
           note.classList.remove("hidden");
           return;
@@ -1795,10 +2184,12 @@
 
         if (!SpeechRecognitionCtor) {
           micBtn.classList.add("hidden");
+          langSel.classList.add("hidden");
           note.textContent = "Voice input is not supported in this browser — try Chrome or Edge.";
           note.classList.remove("hidden");
         } else {
           micBtn.addEventListener("click", () => {
+            stopSpeaking();
             if (state.listening) {
               stopListening(true);
               setVoiceStatus("Stopped — edit transcript and tap Send.", false);
@@ -1811,6 +2202,7 @@
 
         if (!hasSpeechSynthesis) {
           ttsWrap.classList.add("hidden");
+          voicePicker.classList.add("hidden");
           if (SpeechRecognitionCtor) {
             note.textContent = "Read-aloud is not supported in this browser.";
             note.classList.remove("hidden");
@@ -1819,6 +2211,14 @@
           ttsToggle.addEventListener("change", () => {
             state.ttsEnabled = Boolean(ttsToggle.checked);
             if (!state.ttsEnabled) stopSpeaking();
+          });
+          voicePicker.addEventListener("change", () => {
+            state.selectedVoiceKey = voicePicker.value || "";
+            if (state.selectedVoiceKey) {
+              sessionStorage.setItem(VOICE_CHOICE_KEY, state.selectedVoiceKey);
+            } else {
+              sessionStorage.removeItem(VOICE_CHOICE_KEY);
+            }
           });
         }
 
@@ -1847,7 +2247,16 @@
         renderCart();
 
         state.messages.push({ role: "user", text: msg });
-        const assistantMsg = { role: "assistant", text: "", tools: [], meta: "", streaming: true };
+        const assistantMsg = {
+          role: "assistant",
+          text: "",
+          tools: [],
+          meta: "",
+          streaming: true,
+          traceOpen: false,
+          showTechDetails: false,
+          _spoken: false
+        };
         state.messages.push(assistantMsg);
         renderMessages();
 
@@ -1926,6 +2335,8 @@
               renderMessages();
             } else if (eventName === "done") {
               assistantMsg.streaming = false;
+              assistantMsg.traceOpen = false;
+              assistantMsg.showTechDetails = false;
               if (data.conversation_id) state.conversationId = data.conversation_id;
               state.pendingConfirmation = Boolean(data.pending_confirmation);
               state.pendingAckRequired = Boolean(data.pending_ack_required);
@@ -1943,7 +2354,7 @@
               }
               renderMessages();
               if (assistantMsg.text) {
-                speakReply(assistantMsg.text);
+                speakReply(assistantMsg.text, assistantMsg);
               }
             }
           }

@@ -853,7 +853,7 @@ def parse_gemini_response(data: dict[str, Any], model: str) -> LLMResponse:
             )
     usage = data.get("usageMetadata") or {}
     return LLMResponse(
-        text="\n".join(text_parts).strip(),
+        text="".join(text_parts).strip(),
         tool_calls=tool_calls,
         prompt_tokens=int(usage.get("promptTokenCount") or 0),
         output_tokens=int(usage.get("candidatesTokenCount") or 0),
@@ -1485,6 +1485,24 @@ def _load_history_for_llm(conversation_id: UUID, user_id: UUID) -> list[TurnMess
     return messages
 
 
+def _format_cart_summary(cart_data: dict[str, Any]) -> str:
+    items = cart_data.get("items") or []
+    if not items:
+        return "Your cart is currently empty. Tell me what you'd like to eat and I'll find safe options."
+    lines = [
+        f"- {it.get('quantity')}x {it.get('dish_name')} (Rs {it.get('line_total')})"
+        for it in items
+    ]
+    rest = cart_data.get("restaurant_name") or cart_data.get("restaurant_id") or "your selected restaurant"
+    summary = f"Here is your cart from {rest}:\n" + "\n".join(lines)
+    summary += f"\nSubtotal: Rs {cart_data.get('subtotal', '0.00')}"
+    warnings = cart_data.get("warnings") or []
+    if warnings:
+        summary += "\n\nNote:\n" + "\n".join(f"- {w}" for w in warnings)
+    summary += "\n\nReply 'preview' when you're ready to preview the order, or let me know if you'd like to change anything."
+    return summary
+
+
 def _format_preview_prompt(prev_data: dict[str, Any]) -> str:
     items = prev_data.get("items") or []
     lines = [
@@ -1917,6 +1935,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                 )
                                 llm_fn = _llm_provider
                                 latest_preview_prompt: str | None = None
+                                added_to_cart_this_turn = False
                                 read_cache_keys: set[tuple[str, str]] = set()
                                 tool_calls_in_turn = 0
                                 forced_text_answer = False
@@ -1978,19 +1997,15 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                     )
 
                                     if not llm_res.tool_calls or not active_tools:
-                                        joined = llm_res.text.strip()
                                         if latest_preview_prompt:
-                                            joined = (
-                                                f"{joined}\n\n{latest_preview_prompt}"
-                                                if joined
-                                                else latest_preview_prompt
-                                            )
+                                            # Emit the authoritative code-formatted preview once
+                                            # (exact DB totals, ETA, address, warnings; zero duplication).
+                                            joined = latest_preview_prompt
+                                        else:
+                                            joined = llm_res.text.strip()
                                         if joined:
                                             assistant_chunks.append(joined)
                                             yield _sse_event("text", {"delta": joined})
-                                        elif latest_preview_prompt:
-                                            assistant_chunks.append(latest_preview_prompt)
-                                            yield _sse_event("text", {"delta": latest_preview_prompt})
                                         break
 
                                     tool_results: list[ToolResult] = []
@@ -2083,6 +2098,8 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         if tool_name in _READ_ONLY_CACHEABLE_TOOLS and not is_err:
                                             read_cache_keys.add(cache_key)
                                         elif tool_name == "add_to_cart":
+                                            if not is_err:
+                                                added_to_cart_this_turn = True
                                             read_cache_keys = {
                                                 k for k in read_cache_keys if k[0] != "view_cart"
                                             }
@@ -2185,6 +2202,94 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                 )
                                 if not latest_err and isinstance(latest_cart, dict):
                                     yield _sse_event("cart", latest_cart)
+
+                                # GUARANTEE non-empty reply every turn.
+                                # If the turn added an item to the cart with no preview yet
+                                # (e.g. hit the 3-tool cap after add_to_cart), call preview_order
+                                # in code (NEVER place_order) so the user gets an exact preview.
+                                if not "".join(assistant_chunks).strip():
+                                    fallback_text: str | None = None
+                                    if (
+                                        added_to_cart_this_turn
+                                        and not latest_preview_prompt
+                                        and not latest_err
+                                        and isinstance(latest_cart, dict)
+                                        and latest_cart.get("items")
+                                    ):
+                                        yield _sse_event("tool_call", {"name": "preview_order", "args": {}})
+                                        tool_calls_count += 1
+                                        prev_data, prev_err = _parse_mcp_result(
+                                            await session.call_tool("preview_order", {})
+                                        )
+                                        yield _sse_event(
+                                            "tool_result",
+                                            {
+                                                "name": "preview_order",
+                                                "result": prev_data,
+                                                "is_error": prev_err,
+                                            },
+                                        )
+                                        await anyio.to_thread.run_sync(
+                                            _save_message,
+                                            conv_id,
+                                            current_user.id,
+                                            "tool",
+                                            {
+                                                "name": "preview_order",
+                                                "args": {},
+                                                "result": prev_data,
+                                                "is_error": prev_err,
+                                            },
+                                        )
+                                        if not prev_err and isinstance(prev_data, dict):
+                                            total_dec = Decimal(
+                                                str(prev_data["total_amount"])
+                                            ).quantize(Decimal("0.01"))
+                                            cart_ver = int(prev_data["cart_version"])
+                                            if prev_data.get("requires_acknowledgement"):
+                                                await anyio.to_thread.run_sync(
+                                                    lambda _cv=cart_ver, _td=total_dec: _update_pending_state(
+                                                        conv_id,
+                                                        current_user.id,
+                                                        confirmation_id=None,
+                                                        cart_version=_cv,
+                                                        total=_td,
+                                                        ack_required=True,
+                                                        ack_total=_td,
+                                                    )
+                                                )
+                                                pending_ack_after = True
+                                                pending_conf_after = False
+                                            elif prev_data.get("confirmation_id"):
+                                                await anyio.to_thread.run_sync(
+                                                    lambda _cid=str(
+                                                        prev_data["confirmation_id"]
+                                                    ), _cv=cart_ver, _td=total_dec: _update_pending_state(
+                                                        conv_id,
+                                                        current_user.id,
+                                                        confirmation_id=_cid,
+                                                        cart_version=_cv,
+                                                        total=_td,
+                                                        ack_required=False,
+                                                        ack_total=None,
+                                                    )
+                                                )
+                                                pending_conf_after = True
+                                                pending_ack_after = False
+                                            fallback_text = _format_preview_prompt(prev_data)
+
+                                    if not fallback_text:
+                                        if latest_preview_prompt:
+                                            fallback_text = latest_preview_prompt
+                                        elif not latest_err and isinstance(latest_cart, dict) and latest_cart.get("items"):
+                                            fallback_text = _format_cart_summary(latest_cart)
+                                        else:
+                                            fallback_text = (
+                                                "I couldn't complete a full reply for that request. "
+                                                "Please try again or narrow what you'd like to order."
+                                            )
+                                    assistant_chunks.append(fallback_text)
+                                    yield _sse_event("text", {"delta": fallback_text})
 
             except BaseException as exc:
                 inner: BaseException = exc

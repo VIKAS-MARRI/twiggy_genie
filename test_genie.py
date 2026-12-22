@@ -476,7 +476,8 @@ def test_parse_gemini_skips_thought_text_and_openai_flattens_orphan_tool() -> No
                     "content": {
                         "parts": [
                             {"text": "internal chain of thought", "thought": True},
-                            {"text": "Here are two veg options."},
+                            {"text": "Ar"},
+                            {"text": "re, here are two veg options."},
                         ]
                     }
                 }
@@ -484,8 +485,8 @@ def test_parse_gemini_skips_thought_text_and_openai_flattens_orphan_tool() -> No
         },
         "gemini-3.5-flash-lite",
     )
-    assert parsed.text == "Here are two veg options."
-    assert len(parsed.raw_gemini_parts or []) == 2
+    assert parsed.text == "Arre, here are two veg options."
+    assert len(parsed.raw_gemini_parts or []) == 3
 
     orphan_history = [
         TurnMessage(role="user", text="hi"),
@@ -1175,3 +1176,70 @@ def test_cross_provider_fallback_never_repeats_tool_calls(
         genie._gemini_transport = orig_gem
         genie._groq_transport = orig_groq
         genie._sleep_fn = orig_sleep
+
+
+@pytest.mark.integration
+def test_tool_cap_after_add_to_cart_auto_previews_and_never_returns_empty(
+    live_genie_url: str,
+    created_user_ids: list[str],
+) -> None:
+    """When 3-tool cap hits right after add_to_cart and model returns '', code runs preview_order."""
+    import mcp_server
+    from datetime import datetime
+    from guardrails import IST
+
+    orig_clock = mcp_server._clock_provider
+    orig_llm = genie._llm_provider
+    mcp_server._clock_provider = lambda: datetime(2026, 12, 22, 13, 0, tzinfo=IST)
+    token, _ = _mint_eval(live_genie_url, created_user_ids, diet="veg", city="Bengaluru", budget=5000)
+
+    round_idx = {"n": 0}
+
+    async def _fake_llm(_sys, _msgs, active_tools):
+        round_idx["n"] += 1
+        if round_idx["n"] == 1:
+            return LLMResponse(
+                tool_calls=[
+                    ToolCall(id="c1", name="search_restaurants", args={"q": "dosa"}),
+                ],
+                model="fake",
+                provider="fake",
+            )
+        if round_idx["n"] == 2:
+            return LLMResponse(
+                tool_calls=[
+                    ToolCall(id="c2", name="get_menu", args={"restaurant_id": "R001"}),
+                ],
+                model="fake",
+                provider="fake",
+            )
+        if round_idx["n"] == 3:
+            return LLMResponse(
+                tool_calls=[
+                    ToolCall(id="c3", name="add_to_cart", args={"dish_id": "D0019", "quantity": 1}),
+                ],
+                model="fake",
+                provider="fake",
+            )
+        # Round 4: forced text-only (active_tools == []) returns EMPTY text!
+        assert active_tools == []
+        return LLMResponse(text="", model="fake", provider="fake")
+
+    genie._llm_provider = _fake_llm
+    try:
+        code, events = _chat(live_genie_url, token, "find dosa and add it")
+        assert code == 200
+        names = [c["name"] for c in _event_of(events, "tool_call")]
+        assert "add_to_cart" in names
+        assert "preview_order" in names
+        assert "place_order" not in names
+        full_text = "".join(e["delta"] for e in _event_of(events, "text")).strip()
+        assert full_text
+        assert full_text.count("Order preview:") == 1
+        assert "D0019" in full_text or "Masala Dosa" in full_text
+        done = _event_of(events, "done")[0]
+        assert done["pending_confirmation"] is True
+        assert done["order_placed"] is False
+    finally:
+        genie._llm_provider = orig_llm
+        mcp_server._clock_provider = orig_clock

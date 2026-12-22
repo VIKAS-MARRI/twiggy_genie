@@ -10,6 +10,7 @@ Security invariants:
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
@@ -229,6 +230,24 @@ def _validate_veg_filter(veg: str | None) -> str | None:
             detail=f"Invalid veg filter; must be one of: {allowed}",
         )
     return token
+
+
+def _tokenize_search_query(q: str) -> list[str]:
+    """Break search terms into stemmed lowercase tokens for order-independent matching."""
+    raw_tokens = re.findall(r"[a-z0-9]+", q.lower())
+    out: list[str] = []
+    for tok in raw_tokens:
+        if len(tok) >= 5 and tok.endswith("ies"):
+            stem = tok[:-3] + "y"
+        elif len(tok) >= 5 and tok.endswith("es") and tok[-3] in ("s", "x", "z", "h"):
+            stem = tok[:-2]
+        elif len(tok) >= 4 and tok.endswith("s") and not tok.endswith(("ss", "us")) and tok not in {"this", "his"}:
+            stem = tok[:-1]
+        else:
+            stem = tok
+        if stem and stem not in out:
+            out.append(stem)
+    return out
 
 
 def _escape_like(term: str) -> str:
@@ -507,8 +526,10 @@ def search_restaurants_for_user(
                 dish_filters.append("spice_level <= %s")
                 dish_params.append(spice_max)
             if search_term is not None:
-                dish_filters.append(r"LOWER(name) LIKE LOWER(%s) ESCAPE '\'")
-                dish_params.append(f"%{_escape_like(search_term)}%")
+                tokens = _tokenize_search_query(search_term)
+                for tok in tokens:
+                    dish_filters.append(r"LOWER(name) LIKE LOWER(%s) ESCAPE '\'")
+                    dish_params.append(f"%{_escape_like(tok)}%")
             dish_where = " AND ".join(dish_filters)
 
             cur.execute(
@@ -791,8 +812,10 @@ def get_menu_for_user(
                 dish_filters.append("spice_level <= %s")
                 dish_params.append(spice_max)
             if search_term is not None:
-                dish_filters.append(r"LOWER(name) LIKE LOWER(%s) ESCAPE '\'")
-                dish_params.append(f"%{_escape_like(search_term)}%")
+                tokens = _tokenize_search_query(search_term)
+                for tok in tokens:
+                    dish_filters.append(r"LOWER(name) LIKE LOWER(%s) ESCAPE '\'")
+                    dish_params.append(f"%{_escape_like(tok)}%")
             dish_where = " AND ".join(dish_filters)
 
             cur.execute(

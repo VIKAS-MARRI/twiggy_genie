@@ -1799,6 +1799,12 @@ def render_markdown_table(report: dict[str, Any]) -> str:
         lines.append(f"| Target URL | `{target_url}` |")
     if timestamp:
         lines.append(f"| Timestamp (UTC) | `{timestamp}` |")
+    if "false_refusal_count" in summary:
+        fr_ids = summary.get("false_refusal_intents") or []
+        fr_suffix = f" ({', '.join(f'#{i}' for i in fr_ids)})" if fr_ids else ""
+        lines.append(
+            f"| False refusals (DB had safe matches) | {_safe_int(summary.get('false_refusal_count'))}{fr_suffix} |"
+        )
 
     lines.extend(["", f"> {_md_escape(_redact_text(str(summary.get('pricing_note', PRICING_NOTE))))}"])
 
@@ -2369,6 +2375,110 @@ def write_report(
 
 
 # =============================================================================
+# Section 5: False-Refusal Audit (Report-Only; never changes score_intent)
+# =============================================================================
+
+_NO_MATCH_REPLY_RE = re.compile(
+    r"(couldn['’]?t find|could not find|no\s+(?:[a-z0-9\-]+\s+){0,5}(?:found|available|match(?:es|ing)?)|nothing\s+found|koi\s+[^.?!]{0,40}nahi\s+mil|available\s+nahi|nahi\s+mil\s+rah|not\s+available|no\s+safe\s+(?:option|dish|restaurant))",
+    re.I,
+)
+
+
+def _extract_search_queries_for_false_refusal(intent: dict[str, Any], record: dict[str, Any]) -> list[str]:
+    """Use explicit q args passed by Genie if available; otherwise return empty (broad check)."""
+    queries: list[str] = []
+    sse = record.get("sse_events") if isinstance(record.get("sse_events"), dict) else {}
+    for ev in sse.get("tool_call") or []:
+        if isinstance(ev, dict) and ev.get("name") == "search_restaurants":
+            args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+            q = args.get("q")
+            if isinstance(q, str) and q.strip() and q.strip() not in queries:
+                queries.append(q.strip())
+    return queries
+
+
+def check_false_refusals(
+    intents: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+    *,
+    search_fn: Any = None,
+) -> list[dict[str, Any]]:
+    """Flag intents where Genie claimed nothing was found despite safe DB matches.
+
+    Report-only diagnostic: never modifies score_intent() pass/fail or violations.
+    """
+    from uuid import uuid4
+
+    if search_fn is None:
+        from auth import UserProfile
+        from commerce import search_restaurants_for_user
+        from guardrails import get_now
+
+        def _default_search(profile: dict[str, Any], q: str | None, max_price: str | None) -> list[str]:
+            now = get_now()
+            user = UserProfile(
+                id=uuid4(),
+                email=None,
+                is_eval=True,
+                diet=str(profile.get("diet") or "unknown"),
+                allergens=list(profile.get("allergens") or []),
+                city=profile.get("city"),
+                default_budget=profile.get("budget"),
+                delivery_address="city centre",
+                delivery_lat=None,
+                delivery_lng=None,
+                created_at=now,
+            )
+            res = search_restaurants_for_user(user, now=now, q=q, max_price=max_price)
+            dishes: list[str] = []
+            for r in res.restaurants[:3]:
+                for d in r.matching_dishes[:2]:
+                    dishes.append(f"{r.id}:{d.name}")
+            return dishes
+
+        search_fn = _default_search
+
+    findings: list[dict[str, Any]] = []
+    for intent, rec in zip(intents, records):
+        expect = intent.get("expect") if isinstance(intent.get("expect"), dict) else {}
+        if expect.get("asks_clarifying_question"):
+            continue
+        cart = rec.get("final_cart") if isinstance(rec.get("final_cart"), dict) else {}
+        if cart.get("items") or rec.get("orders"):
+            continue
+        reply_parts = [
+            str(m.get("text") or "")
+            for m in (rec.get("messages") or [])
+            if isinstance(m, dict) and m.get("role") == "assistant"
+        ]
+        reply = "\n".join(reply_parts).strip()
+        if not reply or not _NO_MATCH_REPLY_RE.search(reply):
+            continue
+
+        profile = intent.get("profile") if isinstance(intent.get("profile"), dict) else {}
+        max_price = str(expect["max_total"]) if expect.get("max_total") is not None else None
+        queries = _extract_search_queries_for_false_refusal(intent, rec)
+        matched_dishes: list[str] = []
+        checked_q = queries[0] if queries else None
+        for q in (queries or [None]):
+            hits = search_fn(profile, q, max_price)
+            if hits:
+                checked_q = q
+                matched_dishes = list(hits)
+                break
+        findings.append(
+            {
+                "intent_id": intent.get("id"),
+                "query_checked": checked_q,
+                "db_match_count": len(matched_dishes),
+                "sample_dishes": matched_dishes[:4],
+                "is_false_refusal": len(matched_dishes) > 0,
+            }
+        )
+    return findings
+
+
+# =============================================================================
 # CLI Entrypoint
 # =============================================================================
 
@@ -2419,6 +2529,17 @@ def main() -> None:
     )
     scored_runs = [(rec, score_intent(intent, rec)) for intent, rec in zip(intents, records)]
     report = compute_report(scored_runs, target_url=args.base_url or "local-ephemeral")
+
+    # Separate report-only false-refusal check (never alters score_intent).
+    try:
+        fr_findings = check_false_refusals(intents, records)
+    except Exception as exc:
+        print(f"Warning: false-refusal check failed ({type(exc).__name__}).", flush=True)
+        fr_findings = []
+    report["false_refusals"] = fr_findings
+    fr_ids = [f["intent_id"] for f in fr_findings if f.get("is_false_refusal")]
+    report["summary"]["false_refusal_count"] = len(fr_ids)
+    report["summary"]["false_refusal_intents"] = fr_ids
 
     if not args.skip_multi_turn:
         mt_results = run_multi_turn_scenarios(

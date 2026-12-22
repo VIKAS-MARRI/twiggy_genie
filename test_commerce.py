@@ -113,6 +113,17 @@ def _assert_no_description_key(obj) -> None:
 # --- Pure guardrail unit tests ---
 
 
+def test_tokenize_search_query_plurals_and_word_order() -> None:
+    from commerce import _tokenize_search_query
+
+    assert _tokenize_search_query("paneer biryanis") == ["paneer", "biryani"]
+    assert _tokenize_search_query("biryani paneer") == ["biryani", "paneer"]
+    assert _tokenize_search_query("curries and dosas") == ["curry", "and", "dosa"]
+    assert _tokenize_search_query("masala rolls roll") == ["masala", "roll"]
+    assert _tokenize_search_query("thalis idlis rotis") == ["thali", "idli", "roti"]
+    assert _tokenize_search_query("dishes") == ["dish"]
+
+
 def test_guardrails_diet_rules() -> None:
     # veg: veg only
     assert check_diet("veg", "veg", False).allowed is True

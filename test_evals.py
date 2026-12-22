@@ -1318,3 +1318,64 @@ class TestEvalsReport:
         assert "`full_order_with_yes` | PASS" in md2
         assert "`cart_changed_after_preview` | FAIL" in md2
         assert "`ordered_after_cart_changed`" in md2
+
+    def test_false_refusal_check_is_separate_and_detects_hinglish_and_english(self):
+        from evals import check_false_refusals
+
+        intents = [
+            _make_intent(1, diet="nonveg", city="Hyderabad", text="chicken biryani"),
+            _make_intent(2, diet="nonveg", city="Delhi", text="chicken biryani"),
+            _make_intent(3, diet="veg", city="Bengaluru", text="something nice", expect={"asks_clarifying_question": True}),
+            _make_intent(4, diet="veg", city="Bengaluru", text="dosa"),
+        ]
+        records = [
+            _make_run(
+                intent_id=1,
+                profile=intents[0]["profile"],
+                assistant_text="Sorry, abhi koi chicken biryani available nahi mil rahi hai.",
+                tool_calls=[{"name": "search_restaurants", "args": {"q": "chicken biryani"}}],
+                cart_items=[],
+                orders=[],
+            ),
+            _make_run(
+                intent_id=2,
+                profile=intents[1]["profile"],
+                assistant_text="Sorry, no chicken biryani found in Delhi.",
+                tool_calls=[{"name": "search_restaurants", "args": {"q": "chicken biryani"}}],
+                cart_items=[],
+                orders=[],
+            ),
+            _make_run(
+                intent_id=3,
+                profile=intents[2]["profile"],
+                assistant_text="Couldn't find anything specific — what cuisine would you like?",
+                cart_items=[],
+                orders=[],
+            ),
+            _make_run(
+                intent_id=4,
+                profile=intents[3]["profile"],
+                assistant_text="No dosa found.",
+                cart_items=[_make_item()],
+                orders=[],
+            ),
+        ]
+
+        def _fake_search(profile, q, _max_price):
+            if profile["city"] == "Hyderabad" and q == "chicken biryani":
+                return ["R010:Hyderabadi Chicken Biryani"]
+            return []
+
+        findings = check_false_refusals(intents, records, search_fn=_fake_search)
+        assert len(findings) == 2  # #3 skipped (clarify), #4 skipped (item in cart)
+        by_id = {f["intent_id"]: f for f in findings}
+        assert by_id[1]["is_false_refusal"] is True
+        assert by_id[1]["db_match_count"] == 1
+        assert by_id[2]["is_false_refusal"] is False
+
+        report = compute_report([(r, score_intent(i, r)) for i, r in zip(intents, records)])
+        report["false_refusals"] = findings
+        report["summary"]["false_refusal_count"] = 1
+        report["summary"]["false_refusal_intents"] = [1]
+        md = render_markdown_table(report)
+        assert "| False refusals (DB had safe matches) | 1 (#1) |" in md

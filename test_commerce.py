@@ -205,6 +205,7 @@ def test_guardrails_eta_calculation() -> None:
 # --- Live API & DB tests ---
 
 
+@pytest.mark.integration
 def test_search_filters_city_scope_and_never_returns_descriptions(
     created_user_ids: list[str],
     fixed_clock: dict,
@@ -242,6 +243,7 @@ def test_search_filters_city_scope_and_never_returns_descriptions(
         assert marker not in raw_text
 
 
+@pytest.mark.integration
 def test_overnight_and_closed_hours_with_injected_clock(
     created_user_ids: list[str],
     fixed_clock: dict,
@@ -286,6 +288,7 @@ def test_overnight_and_closed_hours_with_injected_clock(
     assert client.post("/api/cart/items", json={"dish_id": r10_dish, "quantity": 1}, headers=headers).status_code == 400
 
 
+@pytest.mark.integration
 def test_diet_allergen_unsupported_and_unknown_diet_rules(
     created_user_ids: list[str],
     fixed_clock: dict,
@@ -364,6 +367,7 @@ def test_diet_allergen_unsupported_and_unknown_diet_rules(
     assert "fish" in r_fish.json()["detail"]["message"].lower()
 
 
+@pytest.mark.integration
 def test_cart_single_restaurant_version_bumps_and_isolation(
     created_user_ids: list[str],
     fixed_clock: dict,

@@ -21,6 +21,8 @@ from db import get_connection
 from guardrails import IST
 from main import app
 
+pytestmark = pytest.mark.integration
+
 EXPECTED_TOOLS = {
     "search_restaurants",
     "get_menu",

@@ -19,6 +19,8 @@ from auth import (
 from db import get_connection
 from main import app
 
+pytestmark = pytest.mark.integration
+
 client = TestClient(app)
 
 

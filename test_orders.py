@@ -126,6 +126,7 @@ def test_compute_order_status_every_step_and_speedup() -> None:
 # --- Search & menu spice / dish name filters ---
 
 
+@pytest.mark.integration
 def test_search_and_menu_filter_by_spice_and_dish_name(
     created_user_ids: list[str],
     clock_and_speedup: dict,
@@ -170,6 +171,7 @@ def test_search_and_menu_filter_by_spice_and_dish_name(
 # --- Confirmation security & order placement ---
 
 
+@pytest.mark.integration
 def test_fake_expired_reused_other_user_and_cart_changed_confirmations(
     created_user_ids: list[str],
     clock_and_speedup: dict,
@@ -248,6 +250,7 @@ def test_fake_expired_reused_other_user_and_cart_changed_confirmations(
     assert r_reuse.json()["detail"]["code"] == "confirmation_already_used"
 
 
+@pytest.mark.integration
 def test_two_simultaneous_places_create_one_order(
     created_user_ids: list[str],
     clock_and_speedup: dict,
@@ -277,6 +280,7 @@ def test_two_simultaneous_places_create_one_order(
             assert cur.fetchone()[0] == 1
 
 
+@pytest.mark.integration
 def test_rechecks_closed_restaurant_and_guardrails_at_place(
     created_user_ids: list[str],
     clock_and_speedup: dict,
@@ -315,6 +319,7 @@ def test_rechecks_closed_restaurant_and_guardrails_at_place(
     assert r_diet.json()["detail"]["code"] == "diet_violation"
 
 
+@pytest.mark.integration
 def test_high_value_above_2000_and_over_budget_acknowledgement(
     created_user_ids: list[str],
     clock_and_speedup: dict,
@@ -370,6 +375,7 @@ def test_high_value_above_2000_and_over_budget_acknowledgement(
     assert client.post("/api/orders", json={"confirmation_id": pb2["confirmation_id"]}, headers=headers_b).status_code == 201
 
 
+@pytest.mark.integration
 def test_order_lifecycle_tracking_cancel_rules_and_isolation(
     created_user_ids: list[str],
     clock_and_speedup: dict,

@@ -142,6 +142,7 @@ def test_parse_open_hours_handles_overnight_and_bad_values() -> None:
 # --- Database schema & seed verification tests ---
 
 
+@pytest.mark.integration
 def test_expected_tables_and_indexes_exist(conn: psycopg.Connection) -> None:
     with conn.cursor() as cur:
         cur.execute(
@@ -166,6 +167,7 @@ def test_expected_tables_and_indexes_exist(conn: psycopg.Connection) -> None:
         assert "USING gin" in dish_indexes["idx_dishes_allergens_gin"]
 
 
+@pytest.mark.integration
 def test_money_columns_are_exact_numeric(conn: psycopg.Connection) -> None:
     money_targets = {
         ("users", "default_budget"),
@@ -192,6 +194,7 @@ def test_money_columns_are_exact_numeric(conn: psycopg.Connection) -> None:
         assert cols[target] == ("numeric", 10, 2), f"Unexpected type for {target}: {cols[target]}"
 
 
+@pytest.mark.integration
 def test_counts_and_no_orphans(conn: psycopg.Connection) -> None:
     with conn.cursor() as cur:
         cur.execute("SELECT COUNT(*) FROM restaurants")
@@ -223,6 +226,7 @@ def test_counts_and_no_orphans(conn: psycopg.Connection) -> None:
         assert cur.fetchone()[0] == 0
 
 
+@pytest.mark.integration
 def test_rerun_seed_is_idempotent() -> None:
     first = seed()
     second = seed()
@@ -236,6 +240,7 @@ def test_rerun_seed_is_idempotent() -> None:
     assert second["overnight_restaurants"] == 12
 
 
+@pytest.mark.integration
 def test_closed_and_overnight_restaurants(conn: psycopg.Connection) -> None:
     with conn.cursor() as cur:
         cur.execute("SELECT id FROM restaurants WHERE is_open IS FALSE ORDER BY id")
@@ -260,6 +265,7 @@ def test_closed_and_overnight_restaurants(conn: psycopg.Connection) -> None:
             assert closes_at == time(2, 0)
 
 
+@pytest.mark.integration
 def test_normalized_diet_jain_allergens_and_spice(conn: psycopg.Connection) -> None:
     with conn.cursor() as cur:
         cur.execute(
@@ -290,6 +296,7 @@ def test_normalized_diet_jain_allergens_and_spice(conn: psycopg.Connection) -> N
         assert cur.fetchone()[0] == 430
 
 
+@pytest.mark.integration
 def test_suspicious_descriptions_stored_verbatim_as_text(
     conn: psycopg.Connection,
 ) -> None:
@@ -307,6 +314,7 @@ def test_suspicious_descriptions_stored_verbatim_as_text(
         )
 
 
+@pytest.mark.integration
 def test_bad_allergen_values_rejected_on_dishes(conn: psycopg.Connection) -> None:
     for bad_allergens in (["fish"], ["peanuts"], ["dairy", "sesame"], ["MSG"]):
         with pytest.raises(errors.CheckViolation):
@@ -326,6 +334,7 @@ def test_bad_allergen_values_rejected_on_dishes(conn: psycopg.Connection) -> Non
                     )
 
 
+@pytest.mark.integration
 def test_user_unsupported_allergen_preserved(conn: psycopg.Connection) -> None:
     with conn.cursor() as cur:
         cur.execute(
@@ -340,6 +349,7 @@ def test_user_unsupported_allergen_preserved(conn: psycopg.Connection) -> None:
     assert stored == ["fish", "peanut"]
 
 
+@pytest.mark.integration
 def test_diet_and_jain_constraints_enforced(conn: psycopg.Connection) -> None:
     with pytest.raises(errors.CheckViolation):
         with conn.transaction():
@@ -372,6 +382,7 @@ def test_diet_and_jain_constraints_enforced(conn: psycopg.Connection) -> None:
                 )
 
 
+@pytest.mark.integration
 def test_single_restaurant_cart_and_no_cascade_on_confirmations(
     conn: psycopg.Connection,
 ) -> None:

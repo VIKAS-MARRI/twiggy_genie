@@ -21,6 +21,13 @@ from guardrails import IST
 from main import app
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "integration: slow tests that hit live Neon Postgres or local HTTP/MCP servers",
+    )
+
+
 def _find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))

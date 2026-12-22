@@ -217,6 +217,7 @@ CREATE TABLE IF NOT EXISTS genie_messages (
     output_tokens     INTEGER,
     total_tokens      INTEGER,
     model             TEXT,
+    provider          TEXT,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

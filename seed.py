@@ -44,6 +44,7 @@ ALLERGEN_ALIASES: dict[str, str] = {
     "prawn": "shellfish",
     "prawns": "shellfish",
     "shrimp": "shellfish",
+    "shrimps": "shellfish",
     "soy": "soy",
     "soya": "soy",
     "soybean": "soy",

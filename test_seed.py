@@ -117,6 +117,16 @@ def test_normalize_user_allergens_preserves_unsupported() -> None:
     ]
 
 
+def test_shellfish_aliases_shrimp_shrimps_prawns() -> None:
+    assert normalize_user_allergens(["shrimp", "Shrimps", "PRAWNS", "prawn"]) == [
+        "shellfish"
+    ]
+    assert normalize_dish_allergens(["shrimp", "shrimps", "prawns"]) == (
+        ["shellfish"],
+        "known",
+    )
+
+
 def test_normalize_diet_and_jain_fail_closed() -> None:
     assert normalize_veg_type("veg") == "veg"
     assert normalize_veg_type("Eggetarian") == "egg"

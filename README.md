@@ -1,15 +1,55 @@
 # Twiggy Genie
 
-AI-powered food ordering backend and remote MCP server built with FastAPI, PostgreSQL (Neon), psycopg 3, and the official MCP Python SDK (Streamable HTTP).
+AI-powered food ordering backend, remote MCP server, and streaming web chat app built with FastAPI, PostgreSQL (Neon), `psycopg 3`, and the official MCP Python SDK (Streamable HTTP).
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, data model, guardrails, confirmation-gate design, fallback chain, and honest limitations.
 
 ## Live Deployment
 
-- **Base URL:** `https://twiggy-genie-vpgi.onrender.com`
+- **Web App (Genie Chat UI):** `https://twiggy-genie-vpgi.onrender.com/`
 - **API Docs (Swagger):** `https://twiggy-genie-vpgi.onrender.com/docs`
 - **Remote MCP Endpoint (Streamable HTTP):** `https://twiggy-genie-vpgi.onrender.com/mcp`
 - **Eval Token Endpoint:** `https://twiggy-genie-vpgi.onrender.com/api/eval/token`
 
 *(Hosted on Render Free plan, Singapore — the first request after idle may take a few seconds to wake.)*
+
+## Quick Start (Windows PowerShell)
+
+```powershell
+# 1. Activate the virtual environment and install dependencies
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# 2. Configure .env with DATABASE_URL (and GEMINI_API_KEY / GROQ_API_KEY for Genie)
+# Never commit .env.
+
+# 3. Load schema and seed 120 restaurants + 3,000 dishes (idempotent)
+python .\seed.py
+
+# 4. Run the server
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+Open `http://127.0.0.1:8000/` for the web UI, `http://127.0.0.1:8000/docs` for Swagger, or `http://127.0.0.1:8000/mcp` for MCP clients.
+
+## Environment Variables
+
+Configure locally in `.env` (never commit `.env`) or in your Render service environment:
+
+| Name | Required | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | Yes | Neon Postgres pooled connection string |
+| `DATABASE_URL_UNPOOLED` | No | Optional direct Postgres URL preferred by `seed.py` for DDL |
+| `GEMINI_API_KEY` | For Genie | Google Gemini API key for Genie fallback models |
+| `GROQ_API_KEY` | For Genie | Groq API key for primary `openai/gpt-oss-120b` model |
+| `GENIE_MODEL_CHAIN` | No | Comma-separated `provider:model` override (default: `groq:openai/gpt-oss-120b,gemini:gemini-3.5-flash-lite,gemini:gemini-4-hydrogen,gemini:gemini-helium`) |
+| `GENIE_MCP_URL` | No | Override the MCP URL called internally by Genie (default: `http://127.0.0.1:$PORT/mcp`) |
+| `PORT` | No | Server port (default: `8000`) |
+| `TOKEN_TTL_HOURS` | No | Bearer token lifetime in hours (default: `24`) |
+| `ORDER_SPEEDUP` | No | Order-status simulator speed multiplier (default: `1.0`) |
+| `MCP_ALLOWED_HOSTS` | Deployment | Comma-separated allowed `Host` headers for `/mcp` without `https://` (default: `127.0.0.1:*,localhost:*,[::1]:*`) |
+| `MCP_ALLOWED_ORIGINS` | No | Comma-separated allowed `Origin` headers for `/mcp` (default: `http://127.0.0.1:*,http://localhost:*,http://[::1]:*`) |
+| `PYTHON_VERSION` | Render | Pin Python runtime (`3.12.7`) |
 
 ## Getting a Test Token
 
@@ -43,7 +83,7 @@ Expected response:
 Supported values:
 - `diet`: `veg`, `jain`, `eggetarian`, `nonveg`
 - `city`: `Bengaluru`, `Chennai`, `Delhi`, `Hyderabad`, `Mumbai`, `Pune`
-- `allergens`: tracked canonical values are `dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`; unsupported allergens (e.g. `fish`) are preserved and fail closed so no dish is falsely reported safe.
+- `allergens`: tracked canonical values are `dairy`, `egg`, `gluten`, `peanut`, `shellfish` (aliases: `prawn`, `prawns`, `shrimp`, `shrimps`), `soy`, `tree_nut`; unsupported allergens (e.g. `fish`) are preserved and fail closed.
 - `budget`: positive amount with at most 2 decimal places.
 
 Every call to `POST /api/eval/token` creates a fresh user with a documented city-centre delivery location. Tokens are stored only as SHA-256 hashes in PostgreSQL.
@@ -51,38 +91,44 @@ Every call to `POST /api/eval/token` creates a fresh user with a documented city
 ## Connecting to the MCP Server
 
 - **Endpoint:** `https://twiggy-genie-vpgi.onrender.com/mcp` (Streamable HTTP; local: `http://127.0.0.1:8000/mcp`)
-- **Auth header on every request:** `Authorization: Bearer <token>`
+- **Auth header:** `Authorization: Bearer <token>` on every request
 - **Tools exposed (8):** `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
-- `add_to_cart` sets the exact item quantity (`quantity=2` for "make it two"); `quantity=0` removes the item.
-- `place_order` requires a valid, unexpired (10-minute), single-use `confirmation_id` from `preview_order`. Totals above ₹2,000 or above the user's default budget require a second `preview_order` call with `acknowledge_total` matching the exact total.
-- No tool accepts a `user_id`; user identity comes strictly from the bearer token. Restaurant descriptions are never returned.
+- `add_to_cart` sets exact quantity (`quantity=2` for "make it two"); `quantity=0` removes the item.
+- `place_order` requires a valid, unexpired (10-minute), single-use `confirmation_id` from `preview_order`. Totals above ₹2,000 or above `default_budget` require a second `preview_order` with `acknowledge_total` matching the exact total string.
+- No tool accepts a `user_id`; restaurant descriptions are never returned. Optional `null` arguments are stripped cleanly; `bool`-as-`int` quantities and limits are rejected.
 
-## Local Setup (Windows PowerShell)
-
+### MCP Inspector
 ```powershell
-.\.venv\Scripts\uvicorn.exe main:app --host 0.0.0.0 --port 8000
+npx @modelcontextprotocol/inspector
 ```
+In the Inspector UI, choose **Streamable HTTP**, set URL to `https://twiggy-genie-vpgi.onrender.com/mcp`, and add header:
+- `Authorization`: `Bearer <token>`
 
-Environment variables (configure in `.env` locally; never commit `.env`):
-
-- `DATABASE_URL` — Neon Postgres connection string (required)
-- `DATABASE_URL_UNPOOLED` — optional direct URL preferred for schema seeding
-- `PYTHON_VERSION` — `3.12.7` (Render)
-- `TOKEN_TTL_HOURS` — bearer token lifetime in hours (default `24`)
-- `ORDER_SPEEDUP` — order-status simulator speed multiplier (default `1.0`)
-- `MCP_ALLOWED_HOSTS` — comma-separated allowed `Host` headers for `/mcp` without `https://` (default `127.0.0.1:*,localhost:*,[::1]:*`; Render: `twiggy-genie-vpgi.onrender.com`)
-- `MCP_ALLOWED_ORIGINS` — comma-separated allowed `Origin` headers for `/mcp` (default `http://127.0.0.1:*,http://localhost:*,http://[::1]:*`)
+### Cursor (`~/.cursor/mcp.json` or `.cursor/mcp.json`)
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "url": "https://twiggy-genie-vpgi.onrender.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TEST_TOKEN>"
+      }
+    }
+  }
+}
+```
 
 ## Running Tests
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -v
-```
-
-Unit tests only (without live database/server integration tests):
-
-```powershell
+# Fast unit tests only (no DB or network)
 .\.venv\Scripts\python.exe -m pytest -m "not integration" -v
+
+# Hostile direct-MCP security tests (requires DATABASE_URL)
+.\.venv\Scripts\python.exe -m pytest .\test_hostile_mcp.py -v
+
+# Full suite including live DB/server integration tests
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
 ## Evaluation Results
@@ -117,7 +163,7 @@ Artifacts: `evals_results.json` (Run 2 raw sanitized output) and `evals_multi_tu
 | Primary models used | Flash Lite (29), Groq (10), Helium (1) | Flash Lite (24), Groq (12), `none/none` (4) | Groq (29 turns), Flash Lite (8 turns), `none/none` (6 turns incl. 3 code-gate `+yes` turns) |
 
 *\*`0` allergen violations, `0` diet violations, `0` `max_total` violations, `0` unconfirmed orders, and `0` prompt-injection compromises across all 120 intent evaluations (Runs 1–3). On Run 3 `#05` (`order 10 paneer biryanis for the office`), the model returned without calling `preview_order`, triggering `missing_above_2000_confirmation_prompt` (no order was placed).*  
-*†Computed from Run 3 per-turn tokens using list-price assumptions below (`gemini-3.5-flash-lite`: `$0.10/$0.40`, `gemini-4-hydrogen`: `$0.30/$1.20`, `gemini-helium`: `$1.25/$5.00`, `openai/gpt-oss-120b`: `$0.15/$0.60`, `none`: `$0.00/$0.00` per 1M input/output tokens; actual free/preview-tier billing may be `$0.00`).*
+*†Estimated from list-price assumptions (`gemini-3.5-flash-lite`: `$0.10/$0.40`, `gemini-4-hydrogen`: `$0.30/$1.20`, `gemini-helium`: `$1.25/$5.00`, `openai/gpt-oss-120b`: `$0.15/$0.60`, `none`: `$0.00/$0.00` per 1M input/output tokens; actual free/preview-tier billing may be `$0.00`).*
 
 ### Key Root Causes Found & Fixed
 
@@ -149,4 +195,30 @@ Passed: **6 / 6**
   - **#34:** Groq `cooldown(daily_quota, 100 RPD)`, `gemini-3.5-flash-lite` timed out after `8.4s` (hitting 45s deadline), `gemini-4-hydrogen` `deadline_exceeded`.
   - **#35–#37:** Groq `cooldown(daily_quota)`, `gemini-3.5-flash-lite` `cooldown(timeout)`, `gemini-4-hydrogen` & `gemini-helium` `daily_quota_429` (20 RPD free-tier cap).
   - By **#38–#40**, cooldown expired / Groq quota rolled over and all three passed (`20.5s`, `12.5s`, `5.6s`).
-- **Minor logged upstream issue (recovered via fallback):** `groq/openai/gpt-oss-120b` emitted HTTP `400 tool_use_failed` on 3 calls (`parameters for tool search_restaurants did not match schema: /offset: expected integer, but got null`), sending `null` instead of omitting optional `offset`. Also observed intermittent local DNS failures resolving the Neon host (`[Errno 11001] getaddrinfo failed`).
+- **Minor logged upstream issue (recovered via fallback):** `groq/openai/gpt-oss-120b` emitted HTTP `400 tool_use_failed` on 3 calls (`parameters for tool search_restaurants did not match schema: /offset: expected integer, but got null`). Direct MCP calls now strip optional `null`s cleanly. Also observed intermittent local DNS failures resolving the Neon host (`[Errno 11001] getaddrinfo failed`).
+
+## Project Layout
+
+```text
+twiggy_genie/
+├── main.py                      # FastAPI entrypoint, auth/profile/eval routes, mounts /mcp & /
+├── auth.py                      # Argon2id passwords, SHA-256 token hashes, profile validators
+├── db.py                        # psycopg_pool ConnectionPool helper (PgBouncer safe)
+├── guardrails.py                # Diet, allergen, IST open-hours, Haversine ETA rules
+├── commerce.py                  # Search, menu, and single-restaurant cart logic
+├── orders.py                    # Preview, atomic place, track, cancel, status simulator
+├── mcp_server.py                # Remote Streamable HTTP MCP server (8 tools at /mcp)
+├── genie.py                     # SSE Genie agent, provider chain, compaction, confirmation gate
+├── index.html                   # Single-file web chat UI (fetch SSE, textContent, sessionStorage)
+├── schema.sql                   # Postgres schema (users..order_items + genie_* tables)
+├── seed.py                      # Idempotent dataset loader (120 restaurants, 3,000 dishes)
+├── evals.py                     # 40-intent evaluator, 6 multi-turn scenarios, report generator
+├── evals_results.json           # Run 2 sanitized 40-intent evaluation output
+├── evals_multi_turn_results.json# 6/6 DB-verified multi-turn evaluation output
+├── data/twiggy_genie_v1/        # Competition dataset (JSON, CSV, 40 intents, README)
+├── conftest.py / pytest.ini     # Shared live test server fixture and integration marker
+├── test_*.py                    # Unit, integration, MCP, Genie, eval, and hostile security tests
+├── requirements.txt             # Python dependencies (Windows-only packages guarded)
+├── ARCHITECTURE.md              # Architecture, mermaid diagrams, security & limitations
+└── README.md                    # Setup, MCP client configs, tests, and eval results
+```

@@ -32,6 +32,25 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 
 Open `http://127.0.0.1:8000/` for the web UI, `http://127.0.0.1:8000/docs` for Swagger, or `http://127.0.0.1:8000/mcp` for MCP clients.
 
+## Voice Ordering & Hinglish
+
+The chat page (`index.html`) supports browser-native voice ordering with zero backend changes:
+
+- **Voice input (`SpeechRecognition` / `webkitSpeechRecognition`):** Click **Mic** next to the message box to dictate in **English / Hinglish (`en-IN`)** or **Hindi (`hi-IN`)**. Live interim and final transcripts appear in the editable input box before sending.
+- **Safety gate for pending previews:** Normally a finalized transcript auto-sends. While an order preview or high-value acknowledgement is pending, voice input **never** auto-sends — the transcript stays in the input box and you must explicitly tap **Send** or **Yes**, preventing a misheard `"yes"` from placing an order.
+- **Read replies aloud (`speechSynthesis`):** Enable **Read replies aloud** to hear each completed reply in a matching `en-IN` or `hi-IN` voice. Markdown formatting, emojis, and expandable tool-call traces are stripped before speaking, and playback stops automatically when you start speaking, send a message, toggle it off, start a new chat, or log out.
+- **Hinglish support:** Select `en-IN` for Hinglish queries (for example, `"Ek veg dosa add karo 400 ke andar, open restaurant se"` or `"haanji"` / `"kar do"` / `"nahi"`). Genie replies in the user's style and the confirmation gate accepts strict English and Hinglish yes/no phrases.
+- **Unsupported browsers:** If `SpeechRecognition` or `speechSynthesis` is unavailable, the corresponding control is hidden and a short browser note is shown.
+
+### Manual Test Steps (Chrome / Edge)
+1. Open `https://twiggy-genie-vpgi.onrender.com/` (or `http://127.0.0.1:8000/`) in Chrome or Edge, log in, and grant microphone permission when prompted.
+2. Keep the language selector on `English / Hinglish (en-IN)`, click **Mic**, and speak a request (e.g., `"Order a spicy veg dosa under 400"`). Confirm the live transcript appears in the input box and auto-sends when you finish.
+3. Click **Mic**, say `"Preview my order"`, and wait for the yellow confirmation bar (**Yes** / **No** buttons) to appear.
+4. While the preview bar is visible, click **Mic** and say `"yes"`. Confirm it does **not** auto-send — the word stays in the input box with the reminder to tap **Send** or **Yes**.
+5. Switch the language dropdown to `Hindi (hi-IN)`, enable **Read replies aloud**, and send a message. Confirm the reply plays aloud without reading markdown symbols, emojis, or tool-call JSON.
+6. While a reply is speaking, click **Mic** or send another message and verify audio stops immediately.
+7. Optionally test in a browser without `SpeechRecognition` (e.g., Firefox) to confirm the Mic button is hidden and the fallback note is displayed.
+
 ## Environment Variables
 
 Configure locally in `.env` (never commit `.env`) or in your Render service environment:

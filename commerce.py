@@ -31,10 +31,43 @@ from guardrails import (
     check_veg_filter,
     get_now,
     is_restaurant_open,
+    merge_effective_allergens,
 )
 
 ALLOWED_VEG_FILTERS = frozenset({"veg", "jain", "egg", "eggetarian", "nonveg"})
 MAX_ITEM_QUANTITY = 100
+
+# Normalized cuisine aliases mapping case/punctuation/plural/synonym variants
+# to the canonical cuisine names stored in `restaurants.cuisine`.
+_CUISINE_ALIASES: dict[str, str] = {
+    "south indian": "South Indian",
+    "southindian": "South Indian",
+    "south indian food": "South Indian",
+    "north indian": "North Indian",
+    "northindian": "North Indian",
+    "north indian food": "North Indian",
+    "chinese": "Chinese",
+    "indo chinese": "Chinese",
+    "indochinese": "Chinese",
+    "chinese food": "Chinese",
+    "street food": "Street Food",
+    "streetfood": "Street Food",
+    "chaat": "Street Food",
+    "healthy": "Healthy",
+    "healthy food": "Healthy",
+    "salad": "Healthy",
+    "salads": "Healthy",
+    "seafood": "Seafood",
+    "sea food": "Seafood",
+    "fish": "Seafood",
+    "biryani": "Biryani",
+    "biryanis": "Biryani",
+    "dessert": "Desserts",
+    "desserts": "Desserts",
+    "sweet": "Desserts",
+    "sweets": "Desserts",
+    "mithai": "Desserts",
+}
 
 
 # --- Response / Request Models (no `description` field anywhere) ---
@@ -46,6 +79,8 @@ class MatchingDishSummary(BaseModel):
     veg_type: str
     jain_friendly: bool | None
     spice_level: int | None
+    allergens: list[str]
+    allergen_status: str
     price: Decimal
     prep_minutes: int
     eta_minutes: int | None = None
@@ -133,11 +168,60 @@ def _validate_strict_quantity(v: Any, *, allow_zero: bool = False) -> int:
     return v
 
 
+def _validate_exclude_allergens(v: Any) -> list[str] | None:
+    if v is None:
+        return None
+    if not isinstance(v, list):
+        raise ValueError("exclude_allergens must be a list of strings")
+    cleaned: list[str] = []
+    for item in v:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("Each item in exclude_allergens must be a non-empty string")
+        if len(item.strip()) > 64:
+            raise ValueError("Each allergen must be 64 characters or fewer")
+        cleaned.append(item.strip())
+    return cleaned
+
+
+def _parse_query_allergens(raw: list[str] | None) -> list[str] | None:
+    if not raw:
+        return None
+    items: list[str] = []
+    for entry in raw:
+        for part in entry.split(","):
+            tok = part.strip()
+            if not tok:
+                continue
+            if len(tok) > 64:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Each allergen must be 64 characters or fewer",
+                )
+            items.append(tok)
+    return items or None
+
+
+def _normalize_cuisine_filter(raw: str | None) -> str | None:
+    if raw is None or not raw.strip():
+        return None
+    norm = re.sub(r"[^a-z0-9]+", " ", raw.strip().lower()).strip()
+    if not norm:
+        return None
+    if norm in _CUISINE_ALIASES:
+        return _CUISINE_ALIASES[norm]
+    if norm.endswith(" food"):
+        stripped = norm[:-5].strip()
+        if stripped in _CUISINE_ALIASES:
+            return _CUISINE_ALIASES[stripped]
+    return raw.strip()
+
+
 class CartItemAddRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dish_id: str = Field(min_length=1, max_length=32)
     quantity: int = Field(default=1, ge=1, le=MAX_ITEM_QUANTITY)
+    exclude_allergens: list[str] | None = None
 
     @field_validator("dish_id", mode="before")
     @classmethod
@@ -151,16 +235,27 @@ class CartItemAddRequest(BaseModel):
     def _strict_qty(cls, v: Any) -> int:
         return _validate_strict_quantity(v, allow_zero=False)
 
+    @field_validator("exclude_allergens", mode="before")
+    @classmethod
+    def _clean_allergens(cls, v: Any) -> list[str] | None:
+        return _validate_exclude_allergens(v)
+
 
 class CartItemUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     quantity: int = Field(ge=1, le=MAX_ITEM_QUANTITY)
+    exclude_allergens: list[str] | None = None
 
     @field_validator("quantity", mode="before")
     @classmethod
     def _strict_qty(cls, v: Any) -> int:
         return _validate_strict_quantity(v, allow_zero=False)
+
+    @field_validator("exclude_allergens", mode="before")
+    @classmethod
+    def _clean_allergens(cls, v: Any) -> list[str] | None:
+        return _validate_exclude_allergens(v)
 
 
 class CartItemResponse(BaseModel):
@@ -265,7 +360,10 @@ def _build_cart_response(
     conn: psycopg.Connection,
     user: UserProfile,
     now: datetime,
+    *,
+    exclude_allergens: list[str] | None = None,
 ) -> CartResponse:
+    effective_allergens = merge_effective_allergens(user.allergens, exclude_allergens)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -333,7 +431,7 @@ def _build_cart_response(
         subtotal += line_total
         safety = check_dish_safety(
             user.diet,
-            user.allergens,
+            effective_allergens,
             veg_type,
             jain_friendly,
             list(allergens or []),
@@ -382,6 +480,7 @@ def search_restaurants_for_user(
     spice_min: int | None = None,
     spice_max: int | None = None,
     max_eta: int | None = None,
+    exclude_allergens: list[str] | None = None,
     include_closed: bool = False,
     limit: int = 50,
     offset: int = 0,
@@ -395,6 +494,15 @@ def search_restaurants_for_user(
         )
 
     veg_filter = _validate_veg_filter(veg)
+    if exclude_allergens is not None:
+        try:
+            exclude_allergens = _validate_exclude_allergens(exclude_allergens)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+    effective_allergens = merge_effective_allergens(current_user.allergens, exclude_allergens)
     if isinstance(spice_min, bool) or (spice_min is not None and (spice_min < 0 or spice_min > 5)):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -441,7 +549,7 @@ def search_restaurants_for_user(
         )
 
     warnings: list[str] = []
-    allergen_check = check_user_can_verify_allergens(current_user.allergens)
+    allergen_check = check_user_can_verify_allergens(effective_allergens)
     if not allergen_check.allowed:
         warnings.append(allergen_check.message or "Unsupported allergen.")
         return SearchResponse(
@@ -468,12 +576,14 @@ def search_restaurants_for_user(
         )
 
     coords = _user_coords(current_user)
+    normalized_cuisine = _normalize_cuisine_filter(cuisine)
+    q_tokens = _tokenize_search_query(search_term) if search_term is not None else []
 
     sql_filters = ["city = %s"]
     params: list[Any] = [current_user.city]
-    if cuisine:
+    if normalized_cuisine:
         sql_filters.append("LOWER(cuisine) = LOWER(%s)")
-        params.append(cuisine.strip())
+        params.append(normalized_cuisine)
     if min_rating_dec is not None:
         sql_filters.append("rating >= %s")
         params.append(min_rating_dec)
@@ -514,6 +624,15 @@ def search_restaurants_for_user(
                 )
 
             rest_ids = [r[0] for r in eligible_rests]
+            rest_matches_q: set[str] = set()
+            if q_tokens:
+                for row in eligible_rests:
+                    r_id, r_name, _r_city, r_cuisine = row[0], row[1], row[2], row[3]
+                    haystack_tokens = set(_tokenize_search_query(f"{r_name} {r_cuisine}"))
+                    haystack_text = f"{r_name} {r_cuisine}".lower()
+                    if all(tok in haystack_tokens or tok in haystack_text for tok in q_tokens):
+                        rest_matches_q.add(r_id)
+
             dish_filters = ["restaurant_id = ANY(%s)", "is_available IS TRUE"]
             dish_params: list[Any] = [rest_ids]
             if max_price_dec is not None:
@@ -525,9 +644,10 @@ def search_restaurants_for_user(
             if spice_max is not None:
                 dish_filters.append("spice_level <= %s")
                 dish_params.append(spice_max)
-            if search_term is not None:
-                tokens = _tokenize_search_query(search_term)
-                for tok in tokens:
+            # Only apply dish-name filter in SQL when no eligible restaurant matched q
+            # by name/cuisine; otherwise filter non-matching restaurants' dishes in Python.
+            if q_tokens and not rest_matches_q:
+                for tok in q_tokens:
                     dish_filters.append(r"LOWER(name) LIKE LOWER(%s) ESCAPE '\'")
                     dish_params.append(f"%{_escape_like(tok)}%")
             dish_where = " AND ".join(dish_filters)
@@ -548,7 +668,8 @@ def search_restaurants_for_user(
     for drow in dish_rows:
         dishes_by_rest.setdefault(drow[1], []).append(drow)
 
-    results: list[RestaurantSearchItem] = []
+    results_with_source: list[tuple[RestaurantSearchItem, bool]] = []
+    any_dish_name_hit_overall = False
     for (
         r_id,
         r_name,
@@ -571,8 +692,9 @@ def search_restaurants_for_user(
             )
 
         matching_dishes: list[MatchingDishSummary] = []
-        min_price: Decimal | None = None
-        min_eta: int | None = None
+        r_matched_q = r_id in rest_matches_q
+        dish_name_hits: list[MatchingDishSummary] = []
+        dish_name_other: list[MatchingDishSummary] = []
 
         for (
             d_id,
@@ -586,11 +708,15 @@ def search_restaurants_for_user(
             d_price,
             d_prep,
         ) in dishes_by_rest.get(r_id, []):
+            d_name_lower = d_name.lower()
+            d_matches_q = (not q_tokens) or all(tok in d_name_lower for tok in q_tokens)
+            if q_tokens and not r_matched_q and not d_matches_q:
+                continue
             if not check_veg_filter(veg_filter, d_veg_type, d_jain):
                 continue
             safety = check_dish_safety(
                 current_user.diet,
-                current_user.allergens,
+                effective_allergens,
                 d_veg_type,
                 d_jain,
                 list(d_allergens or []),
@@ -604,50 +730,76 @@ def search_restaurants_for_user(
                 continue
 
             price_q = d_price.quantize(Decimal("0.01"))
-            if min_price is None or price_q < min_price:
-                min_price = price_q
-            if eta is not None and (min_eta is None or eta < min_eta):
-                min_eta = eta
-
-            matching_dishes.append(
-                MatchingDishSummary(
-                    id=d_id,
-                    name=d_name,
-                    veg_type=d_veg_type,
-                    jain_friendly=d_jain,
-                    spice_level=d_spice,
-                    price=price_q,
-                    prep_minutes=d_prep,
-                    eta_minutes=eta,
-                )
+            summary = MatchingDishSummary(
+                id=d_id,
+                name=d_name,
+                veg_type=d_veg_type,
+                jain_friendly=d_jain,
+                spice_level=d_spice,
+                allergens=list(d_allergens or []),
+                allergen_status=d_allergen_status,
+                price=price_q,
+                prep_minutes=d_prep,
+                eta_minutes=eta,
             )
+            if q_tokens:
+                if d_matches_q:
+                    dish_name_hits.append(summary)
+                else:
+                    dish_name_other.append(summary)
+            else:
+                matching_dishes.append(summary)
 
-        if not matching_dishes:
-            continue
+        if q_tokens:
+            if dish_name_hits:
+                any_dish_name_hit_overall = True
+                matching_dishes = dish_name_hits
+                used_dish_hit = True
+            elif r_matched_q and dish_name_other:
+                matching_dishes = dish_name_other
+                used_dish_hit = False
+            else:
+                continue
+        else:
+            if not matching_dishes:
+                continue
+            used_dish_hit = True
 
+        min_price = min((d.price for d in matching_dishes), default=None)
+        min_eta = min((d.eta_minutes for d in matching_dishes if d.eta_minutes is not None), default=None)
         is_open_now, closed_reason = open_info_by_id[r_id]
-        results.append(
-            RestaurantSearchItem(
-                id=r_id,
-                name=r_name,
-                city=r_city,
-                cuisine=r_cuisine,
-                lat=r_lat,
-                lng=r_lng,
-                rating=r_rating,
-                open_hours=r_open_hours,
-                is_open=r_is_open,
-                is_open_now=is_open_now,
-                closed_reason=closed_reason,
-                price_band=r_price_band,
-                distance_km=dist_km,
-                travel_minutes=travel_min,
-                matching_dish_count=len(matching_dishes),
-                min_matching_price=min_price,
-                min_eta_minutes=min_eta,
-                matching_dishes=matching_dishes,
+        results_with_source.append(
+            (
+                RestaurantSearchItem(
+                    id=r_id,
+                    name=r_name,
+                    city=r_city,
+                    cuisine=r_cuisine,
+                    lat=r_lat,
+                    lng=r_lng,
+                    rating=r_rating,
+                    open_hours=r_open_hours,
+                    is_open=r_is_open,
+                    is_open_now=is_open_now,
+                    closed_reason=closed_reason,
+                    price_band=r_price_band,
+                    distance_km=dist_km,
+                    travel_minutes=travel_min,
+                    matching_dish_count=len(matching_dishes),
+                    min_matching_price=min_price,
+                    min_eta_minutes=min_eta,
+                    matching_dishes=matching_dishes,
+                ),
+                used_dish_hit,
             )
         )
+
+    # If any dish matched q by name, don't pollute results with unrelated dishes
+    # from restaurants that only matched q in their restaurant name/cuisine.
+    if q_tokens and any_dish_name_hit_overall:
+        results = [item for item, is_dish_hit in results_with_source if is_dish_hit]
+    else:
+        results = [item for item, _ in results_with_source]
 
     results.sort(
         key=lambda item: (
@@ -680,9 +832,19 @@ def get_menu_for_user(
     spice_min: int | None = None,
     spice_max: int | None = None,
     max_eta: int | None = None,
+    exclude_allergens: list[str] | None = None,
 ) -> MenuResponse:
     """Shared restaurant menu lookup enforcing diet, allergens, and open-hours status."""
     veg_filter = _validate_veg_filter(veg)
+    if exclude_allergens is not None:
+        try:
+            exclude_allergens = _validate_exclude_allergens(exclude_allergens)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+    effective_allergens = merge_effective_allergens(current_user.allergens, exclude_allergens)
     search_term = q.strip() if q and q.strip() else None
     max_price_dec = _parse_optional_decimal(max_price, "max_price")
     if max_price_dec is not None and max_price_dec <= 0:
@@ -690,12 +852,12 @@ def get_menu_for_user(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="max_price must be greater than 0",
         )
-    if spice_min is not None and (spice_min < 0 or spice_min > 5):
+    if isinstance(spice_min, bool) or (spice_min is not None and (spice_min < 0 or spice_min > 5)):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="spice_min must be between 0 and 5",
         )
-    if spice_max is not None and (spice_max < 0 or spice_max > 5):
+    if isinstance(spice_max, bool) or (spice_max is not None and (spice_max < 0 or spice_max > 5)):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="spice_max must be between 0 and 5",
@@ -705,7 +867,7 @@ def get_menu_for_user(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="spice_min cannot be greater than spice_max",
         )
-    if max_eta is not None and max_eta <= 0:
+    if isinstance(max_eta, bool) or (max_eta is not None and max_eta <= 0):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="max_eta must be greater than 0",
@@ -774,7 +936,7 @@ def get_menu_for_user(
             if not open_res.allowed and open_res.message:
                 warnings.append(open_res.message)
 
-            allergen_check = check_user_can_verify_allergens(current_user.allergens)
+            allergen_check = check_user_can_verify_allergens(effective_allergens)
             if not allergen_check.allowed:
                 warnings.append(allergen_check.message or "Unsupported allergen.")
                 return MenuResponse(
@@ -850,7 +1012,7 @@ def get_menu_for_user(
             continue
         safety = check_dish_safety(
             current_user.diet,
-            current_user.allergens,
+            effective_allergens,
             d_veg_type,
             d_jain,
             list(d_allergens or []),
@@ -894,9 +1056,16 @@ def get_menu_for_user(
     )
 
 
-def view_cart_for_user(current_user: UserProfile, *, now: datetime) -> CartResponse:
+def view_cart_for_user(
+    current_user: UserProfile,
+    *,
+    now: datetime,
+    exclude_allergens: list[str] | None = None,
+) -> CartResponse:
     with get_connection() as conn:
-        return _build_cart_response(conn, current_user, now)
+        return _build_cart_response(
+            conn, current_user, now, exclude_allergens=exclude_allergens
+        )
 
 
 def add_or_set_cart_item_for_user(
@@ -906,6 +1075,7 @@ def add_or_set_cart_item_for_user(
     *,
     now: datetime,
     set_exact: bool = False,
+    exclude_allergens: list[str] | None = None,
 ) -> CartResponse:
     """Add (delta) or set (exact) a dish quantity in the user's cart.
 
@@ -925,6 +1095,16 @@ def add_or_set_cart_item_for_user(
             "invalid_quantity",
             "Quantity must be an integer.",
         )
+    if exclude_allergens is not None:
+        try:
+            exclude_allergens = _validate_exclude_allergens(exclude_allergens)
+        except ValueError as exc:
+            raise _guardrail_error(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_exclude_allergens",
+                str(exc),
+            ) from exc
+    effective_allergens = merge_effective_allergens(current_user.allergens, exclude_allergens)
     if set_exact and quantity == 0:
         return remove_cart_item_for_user(current_user, target_dish_id, now=now)
 
@@ -935,7 +1115,7 @@ def add_or_set_cart_item_for_user(
             f"Quantity must be between {'0 and ' if set_exact else '1 and '}{MAX_ITEM_QUANTITY}.",
         )
 
-    allergen_check = check_user_can_verify_allergens(current_user.allergens)
+    allergen_check = check_user_can_verify_allergens(effective_allergens)
     if not allergen_check.allowed:
         raise _guardrail_error(
             status.HTTP_400_BAD_REQUEST, allergen_check.code, allergen_check.message
@@ -997,7 +1177,7 @@ def add_or_set_cart_item_for_user(
 
                 safety = check_dish_safety(
                     current_user.diet,
-                    current_user.allergens,
+                    effective_allergens,
                     d_veg_type,
                     d_jain,
                     list(d_allergens or []),
@@ -1079,7 +1259,9 @@ def add_or_set_cart_item_for_user(
                         (cart_id, d_rest_id, d_id, quantity),
                     )
 
-            return _build_cart_response(conn, current_user, now)
+            return _build_cart_response(
+                conn, current_user, now, exclude_allergens=exclude_allergens
+            )
 
 
 def remove_cart_item_for_user(
@@ -1087,6 +1269,7 @@ def remove_cart_item_for_user(
     dish_id: str,
     *,
     now: datetime,
+    exclude_allergens: list[str] | None = None,
 ) -> CartResponse:
     """Remove a dish from the authenticated user's cart while keeping the carts row."""
     target_dish_id = dish_id.strip()
@@ -1142,7 +1325,9 @@ def remove_cart_item_for_user(
                         (cart_id,),
                     )
 
-            return _build_cart_response(conn, current_user, now)
+            return _build_cart_response(
+                conn, current_user, now, exclude_allergens=exclude_allergens
+            )
 
 
 def register_routes(get_current_user_dep: Any) -> APIRouter:
@@ -1159,6 +1344,7 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
         spice_min: int | None = Query(default=None, ge=0, le=5),
         spice_max: int | None = Query(default=None, ge=0, le=5),
         max_eta: int | None = Query(default=None, gt=0),
+        exclude_allergens: list[str] | None = Query(default=None),
         include_closed: bool = Query(default=False),
         limit: int = Query(default=50, ge=1, le=120),
         offset: int = Query(default=0, ge=0),
@@ -1176,6 +1362,7 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
             spice_min=spice_min,
             spice_max=spice_max,
             max_eta=max_eta,
+            exclude_allergens=_parse_query_allergens(exclude_allergens),
             include_closed=include_closed,
             limit=limit,
             offset=offset,
@@ -1190,6 +1377,7 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
         spice_min: int | None = Query(default=None, ge=0, le=5),
         spice_max: int | None = Query(default=None, ge=0, le=5),
         max_eta: int | None = Query(default=None, gt=0),
+        exclude_allergens: list[str] | None = Query(default=None),
         current_user: UserProfile = Depends(get_current_user_dep),
         now: datetime = Depends(get_now),
     ) -> MenuResponse:
@@ -1203,6 +1391,7 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
             spice_min=spice_min,
             spice_max=spice_max,
             max_eta=max_eta,
+            exclude_allergens=_parse_query_allergens(exclude_allergens),
         )
 
     @commerce_router.get("/cart", response_model=CartResponse)
@@ -1219,7 +1408,12 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
         now: datetime = Depends(get_now),
     ) -> CartResponse:
         return add_or_set_cart_item_for_user(
-            current_user, payload.dish_id, payload.quantity, now=now, set_exact=False
+            current_user,
+            payload.dish_id,
+            payload.quantity,
+            now=now,
+            set_exact=False,
+            exclude_allergens=payload.exclude_allergens,
         )
 
     @commerce_router.patch("/cart/items/{dish_id}", response_model=CartResponse)
@@ -1246,7 +1440,12 @@ def register_routes(get_current_user_dep: Any) -> APIRouter:
                         detail="Cart item not found",
                     )
         return add_or_set_cart_item_for_user(
-            current_user, target_dish_id, payload.quantity, now=now, set_exact=True
+            current_user,
+            target_dish_id,
+            payload.quantity,
+            now=now,
+            set_exact=True,
+            exclude_allergens=payload.exclude_allergens,
         )
 
     @commerce_router.delete("/cart/items/{dish_id}", response_model=CartResponse)

@@ -459,3 +459,89 @@ def test_cart_single_restaurant_version_bumps_and_isolation(
     c5 = client.post("/api/cart/items", json={"dish_id": r2_veg_dish, "quantity": 1}, headers=headers_a).json()
     assert c5["restaurant_id"] == "R002"
     assert c5["version"] == c4["version"] + 1
+
+
+@pytest.mark.integration
+def test_search_by_restaurant_name_cuisine_aliases_and_exclude_allergens(
+    created_user_ids: list[str],
+    fixed_clock,
+) -> None:
+    token, _ = _eval_user(created_user_ids, diet="veg", allergens=[], city="Bengaluru", budget=1000)
+    headers = _auth_header(token)
+
+    # Search by restaurant name (R007 is "Dosa Junction 7" in Bengaluru, cuisine Desserts)
+    r_name = client.get("/api/restaurants/search?q=Dosa%20Junction%207", headers=headers)
+    assert r_name.status_code == 200
+    body_name = r_name.json()
+    assert any(r["id"] == "R007" for r in body_name["restaurants"])
+    _assert_no_description_key(body_name)
+
+    # MatchingDishSummary now includes allergens and allergen_status
+    first_dish = body_name["restaurants"][0]["matching_dishes"][0]
+    assert "allergens" in first_dish
+    assert first_dish["allergen_status"] == "known"
+
+    # Cuisine alias normalization ("dessert" -> "Desserts", "indo-chinese" -> "Chinese")
+    r_dess = client.get("/api/restaurants/search?cuisine=dessert", headers=headers)
+    assert r_dess.status_code == 200
+    assert r_dess.json()["total"] > 0
+    assert all(r["cuisine"] == "Desserts" for r in r_dess.json()["restaurants"])
+
+    r_ch = client.get("/api/restaurants/search?cuisine=indo-chinese", headers=headers)
+    assert r_ch.status_code == 200
+    assert all(r["cuisine"] == "Chinese" for r in r_ch.json()["restaurants"])
+
+    # Search q="dessert" returns Desserts restaurants even if dish names omit "dessert"
+    r_q_dess = client.get("/api/restaurants/search?q=dessert", headers=headers)
+    assert r_q_dess.status_code == 200
+    assert r_q_dess.json()["total"] > 0
+
+    # exclude_allergens enforced on search and add_to_cart
+    r_excl = client.get("/api/restaurants/search?exclude_allergens=peanuts", headers=headers)
+    assert r_excl.status_code == 200
+    for rest in r_excl.json()["restaurants"]:
+        for dish in rest["matching_dishes"]:
+            assert "peanut" not in dish["allergens"]
+
+    # Unsupported exclude_allergen fails closed with 0 restaurants
+    r_unsup = client.get("/api/restaurants/search?exclude_allergens=fish", headers=headers)
+    assert r_unsup.status_code == 200
+    assert r_unsup.json()["total"] == 0
+    assert r_unsup.json()["allergen_safety_status"] == "unverified"
+
+    # Find a peanut veg dish in Bengaluru and verify add_to_cart blocks it when exclude_allergens=['peanut']
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT d.id FROM dishes d
+                JOIN restaurants r ON r.id = d.restaurant_id
+                WHERE r.city = 'Bengaluru' AND r.is_open IS TRUE
+                  AND d.veg_type = 'veg' AND 'peanut' = ANY(d.allergens)
+                LIMIT 1
+                """
+            )
+            peanut_dish_id = cur.fetchone()[0]
+    r_blk = client.post(
+        "/api/cart/items",
+        json={"dish_id": peanut_dish_id, "quantity": 1, "exclude_allergens": ["peanuts"]},
+        headers=headers,
+    )
+    assert r_blk.status_code == 400
+    assert r_blk.json()["detail"]["code"] == "allergen_conflict"
+
+
+def test_enforce_realtime_hours_flag_never_bypasses_is_open_false(monkeypatch) -> None:
+    night = datetime(2026, 12, 21, 3, 0, tzinfo=IST)
+    monkeypatch.setenv("ENFORCE_REALTIME_HOURS", "false")
+    # is_open=False ALWAYS blocks even when ENFORCE_REALTIME_HOURS=false
+    closed = is_restaurant_open(False, time(10, 0), time(23, 0), now=night)
+    assert not closed.allowed
+    assert closed.code == "restaurant_closed"
+    # is_open=True allowed when ENFORCE_REALTIME_HOURS=false
+    open_night = is_restaurant_open(True, time(10, 0), time(23, 0), now=night)
+    assert open_night.allowed
+    # Explicitly enforcing hours still blocks out-of-hours
+    strict_night = is_restaurant_open(True, time(10, 0), time(23, 0), now=night, enforce_hours=True)
+    assert not strict_night.allowed
+    assert strict_night.code == "outside_open_hours"

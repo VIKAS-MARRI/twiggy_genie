@@ -49,6 +49,8 @@ ALLERGEN_ALIASES: dict[str, str] = {
     "soya": "soy",
     "soybean": "soy",
     "soybeans": "soy",
+    "nut": "tree_nut",
+    "nuts": "tree_nut",
     "tree_nut": "tree_nut",
     "tree nut": "tree_nut",
     "tree nuts": "tree_nut",

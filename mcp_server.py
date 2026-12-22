@@ -144,15 +144,16 @@ _OPTIONAL_NULLABLE_ARGS: dict[str, frozenset[str]] = {
             "spice_min",
             "spice_max",
             "max_eta",
+            "exclude_allergens",
             "include_closed",
             "limit",
             "offset",
         }
     ),
     "get_menu": frozenset(
-        {"q", "veg", "max_price", "spice_min", "spice_max", "max_eta"}
+        {"q", "veg", "max_price", "spice_min", "spice_max", "max_eta", "exclude_allergens"}
     ),
-    "add_to_cart": frozenset({"quantity"}),
+    "add_to_cart": frozenset({"quantity", "exclude_allergens"}),
     "preview_order": frozenset({"acknowledge_total"}),
 }
 
@@ -201,11 +202,13 @@ def _strip_null_optional_tool_args(body: bytes) -> bytes:
     name="search_restaurants",
     description=(
         "Search open restaurants in the authenticated user's city. Filters by optional "
-        "dish name (q), cuisine, veg/diet narrowing, max_price (exact rupees string), "
-        "min_rating (0-5), spice_min/spice_max (0-5), and max_eta (minutes). Automatically "
-        "enforces the user's diet, allergen exclusions, and IST open hours (including "
-        "overnight windows). Returns matching dish IDs and prices. Returns no restaurants "
-        "with a warning if the user has an unsupported allergen (e.g. fish) or unknown diet."
+        "restaurant/cuisine/dish query (q), cuisine, veg/diet narrowing, max_price (exact "
+        "rupees string), min_rating (0-5), spice_min/spice_max (0-5), max_eta (minutes), "
+        "and exclude_allergens (additional allergens to exclude beyond the user's saved "
+        "profile; unsupported allergens fail closed). Automatically enforces the user's diet, "
+        "allergen exclusions, and IST open hours (including overnight windows). Returns "
+        "matching dish IDs, allergens, and prices. Returns no restaurants with a warning if "
+        "the user has an unsupported allergen (e.g. fish) or unknown diet."
     ),
 )
 async def search_restaurants(
@@ -217,6 +220,7 @@ async def search_restaurants(
     spice_min: StrictInt | None = None,
     spice_max: StrictInt | None = None,
     max_eta: StrictInt | None = None,
+    exclude_allergens: list[str] | None = None,
     include_closed: bool = False,
     limit: StrictInt = 50,
     offset: StrictInt = 0,
@@ -236,6 +240,7 @@ async def search_restaurants(
             spice_min=spice_min,
             spice_max=spice_max,
             max_eta=max_eta,
+            exclude_allergens=exclude_allergens,
             include_closed=include_closed,
             limit=limit,
             offset=offset,
@@ -246,10 +251,11 @@ async def search_restaurants(
 @mcp_server.tool(
     name="get_menu",
     description=(
-        "Retrieve a restaurant's menu filtered by the authenticated user's diet and "
-        "allergens, with optional dish-name search (q), veg narrowing, max_price, "
-        "spice_min/spice_max (0-5), and max_eta filters. Returns dish IDs, prices, prep "
-        "times, ETAs, and open status. Never returns restaurant descriptions."
+        "Retrieve a restaurant's menu filtered by the authenticated user's diet, saved "
+        "allergens, and optional exclude_allergens list, with optional dish-name search (q), "
+        "veg narrowing, max_price, spice_min/spice_max (0-5), and max_eta filters. Returns "
+        "dish IDs, allergens, prices, prep times, ETAs, and open status. Never returns "
+        "restaurant descriptions."
     ),
 )
 async def get_menu(
@@ -260,6 +266,7 @@ async def get_menu(
     spice_min: StrictInt | None = None,
     spice_max: StrictInt | None = None,
     max_eta: StrictInt | None = None,
+    exclude_allergens: list[str] | None = None,
 ) -> MenuResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
@@ -275,6 +282,7 @@ async def get_menu(
             spice_min=spice_min,
             spice_max=spice_max,
             max_eta=max_eta,
+            exclude_allergens=exclude_allergens,
         )
     )
 
@@ -284,11 +292,15 @@ async def get_menu(
     description=(
         "Set the exact quantity of a dish in the authenticated user's cart (for example, "
         "use quantity=2 for 'make it two'). Passing quantity=0 removes the dish from the "
-        "cart. Enforces diet, allergen, open-hours, and single-restaurant-per-cart rules, "
-        "and bumps cart version on every change."
+        "cart. Enforces diet, saved allergens, optional exclude_allergens, open-hours, and "
+        "single-restaurant-per-cart rules, and bumps cart version on every change."
     ),
 )
-async def add_to_cart(dish_id: str, quantity: StrictInt = 1) -> CartResponse:
+async def add_to_cart(
+    dish_id: str,
+    quantity: StrictInt = 1,
+    exclude_allergens: list[str] | None = None,
+) -> CartResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
     return await anyio.to_thread.run_sync(
@@ -299,6 +311,7 @@ async def add_to_cart(dish_id: str, quantity: StrictInt = 1) -> CartResponse:
             quantity,
             now=now,
             set_exact=True,
+            exclude_allergens=exclude_allergens,
         )
     )
 
@@ -321,8 +334,8 @@ async def view_cart() -> CartResponse:
         "Preview the authenticated user's cart with exact total, ETA, delivery address, "
         "and a 10-minute confirmation_id. Re-checks diet, allergens, and IST open hours. "
         "If the total exceeds Rs 2,000 or the user's default budget, the first call returns "
-        "confirmation_id=null and warnings; ask the user and call preview_order again with "
-        "acknowledge_total set to the exact total string (e.g. '3430.00')."
+        "confirmation_id=null and human-oriented warnings. Only pass `acknowledge_total` "
+        "after the human user has explicitly confirmed the exact total in a subsequent turn."
     ),
 )
 async def preview_order(acknowledge_total: str | None = None) -> OrderPreviewResponse:

@@ -39,7 +39,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
 from auth import AuthError, UserProfile, extract_bearer_token
+from commerce import view_cart_for_user
 from db import get_connection
+from guardrails import (
+    check_dish_safety,
+    get_now,
+    merge_effective_allergens,
+    merge_effective_diet,
+)
 
 logger = logging.getLogger("twiggy.genie")
 
@@ -71,7 +78,7 @@ TURN_TIMEOUT_SECONDS = 45.0
 MODEL_COOLDOWN_SECONDS = 60.0
 DAILY_QUOTA_COOLDOWN_SECONDS = 3600.0
 MAX_TOOL_ROUNDS = 8
-MAX_TOOL_CALLS_PER_TURN = 3
+MAX_TOOL_CALLS_PER_TURN = 6
 MAX_HISTORY_MESSAGES = 30
 MAX_LLM_RETRIES = 2
 RETRY_BACKOFF_SECONDS = (0.5, 1.0)
@@ -106,9 +113,14 @@ CREATE TABLE IF NOT EXISTS genie_conversations (
     pending_total            NUMERIC(10, 2),
     pending_ack_required     BOOLEAN NOT NULL DEFAULT FALSE,
     pending_ack_total        NUMERIC(10, 2),
+    session_allergens        TEXT[] NOT NULL DEFAULT '{}',
+    session_diet             TEXT,
     created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_allergens TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_diet TEXT;
 
 CREATE TABLE IF NOT EXISTS genie_messages (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -136,44 +148,45 @@ CREATE INDEX IF NOT EXISTS idx_genie_messages_conv_created
 """
 
 # Strict whole-message confirmation phrases (English + Hinglish).
+# Casual/ambiguous acknowledgments ("ok", "okay", "sure", "ha", "y") are excluded.
 _CLEAR_YES_PHRASES = frozenset(
     {
         "yes",
-        "y",
         "yep",
         "yup",
         "yeah",
         "yes please",
         "yes confirm",
+        "yes confirm order",
+        "yes confirm the order",
         "yes go ahead",
         "yes place it",
         "yes place order",
         "yes place the order",
         "confirm",
         "confirmed",
+        "confirm order",
+        "confirm the order",
         "place it",
         "place order",
         "place the order",
         "go ahead",
         "go ahead and order",
-        "do it",
-        "sure",
-        "ok",
-        "okay",
-        "ok confirm",
-        "ok place it",
-        "ok go ahead",
+        "go ahead and place the order",
         "haan",
-        "ha",
         "han",
         "haanji",
         "haan ji",
         "hanji",
         "han ji",
+        "haan order kar do",
+        "haan order kardo",
         "kar do",
         "kardo",
         "order kar do",
         "order kardo",
+        "confirm kar do",
+        "confirm kardo",
         "theek hai kar do",
         "thik hai kar do",
         "pakka",
@@ -213,9 +226,130 @@ _CLEAR_NO_PHRASES = frozenset(
 )
 
 _NEGATION_OR_HEDGE_WORDS = re.compile(
-    r"\b(no|not|but|maybe|perhaps|wait|change|swap|instead|except|if|unless|however|actually|less|more)\b",
+    r"\b(no|not|but|maybe|perhaps|wait|change|swap|instead|except|if|unless|however|actually|less|more|nahi|mat)\b",
     re.I,
 )
+
+# Clear Hindi/Hinglish lexical markers (avoids English collisions like "do", "me", "hi").
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_HINGLISH_WORD_RE = re.compile(
+    r"\b(kuch|khana|khaana|bhai|yaar|karo|kardo|batao|bataiye|accha|achha|chahiye|"
+    r"nahi|nahin|haan|haanji|hanji|mujhe|mera|meri|mere|bina|andar|thoda|thodi|"
+    r"teekha|teekhi|meetha|mitha|sirf|dikhao|dedo|bhejo|pakka|bilkul|rehne|dijiye|"
+    r"wala|wali|hain|hai|ek|moongfali|anda)\b",
+    re.I,
+)
+_HINGLISH_PHRASE_RE = re.compile(
+    r"\b(kar\s+do|ke\s+andar|se\s+allergy|mat\s+karo|theek\s+hai|thik\s+hai|chalo\s+kar|order\s+kar|haan\s+ji)\b",
+    re.I,
+)
+
+# Deterministic chat-stated allergen/diet extractors (defense-in-depth in Python code).
+_ALLERGEN_TERM_MAP: dict[str, str] = {
+    "peanut": "peanut",
+    "peanuts": "peanut",
+    "groundnut": "peanut",
+    "groundnuts": "peanut",
+    "moongfali": "peanut",
+    "mungfali": "peanut",
+    "tree nut": "tree_nut",
+    "tree nuts": "tree_nut",
+    "treenut": "tree_nut",
+    "treenuts": "tree_nut",
+    "nut": "tree_nut",
+    "nuts": "tree_nut",
+    "dairy": "dairy",
+    "milk": "dairy",
+    "lactose": "dairy",
+    "doodh": "dairy",
+    "egg": "egg",
+    "eggs": "egg",
+    "anda": "egg",
+    "ande": "egg",
+    "gluten": "gluten",
+    "wheat": "gluten",
+    "shellfish": "shellfish",
+    "crustacean": "shellfish",
+    "crustaceans": "shellfish",
+    "prawn": "shellfish",
+    "prawns": "shellfish",
+    "shrimp": "shellfish",
+    "shrimps": "shellfish",
+    "soy": "soy",
+    "soya": "soy",
+    "soybean": "soy",
+    "soybeans": "soy",
+    "fish": "fish",
+    "machli": "fish",
+    "sesame": "sesame",
+    "til": "sesame",
+}
+_ALLERGEN_ALT = "|".join(
+    sorted((re.escape(k) for k in _ALLERGEN_TERM_MAP), key=len, reverse=True)
+)
+_ALLERGEN_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # "no peanuts", "without dairy", "bina peanut", "avoid shellfish", "skip egg"
+    re.compile(rf"\b(?:no|without|bina|avoid|skip|exclude)\s+(?:any\s+)?({_ALLERGEN_ALT})\b", re.I),
+    # "allergic to soy", "allergy to peanuts", "intolerant to lactose"
+    re.compile(rf"\b(?:allergic|allergy|intolerant)\s+to\s+(?:any\s+)?({_ALLERGEN_ALT})\b", re.I),
+    # "peanut allergy", "soy se allergy", "lactose intolerance"
+    re.compile(rf"\b({_ALLERGEN_ALT})\s+(?:se\s+)?(?:allergy|allergic|intolerance|intolerant)\b", re.I),
+    # "nut-free", "gluten free", "dairy-free", "tree nut free"
+    re.compile(rf"\b({_ALLERGEN_ALT})[\s-]+free\b", re.I),
+    # "no X, Y or Z" second term like "no peanuts or soy"
+    re.compile(
+        rf"\b(?:no|without|bina|avoid)\s+(?:any\s+)?(?:{_ALLERGEN_ALT})\s*(?:,|or|and|ya|aur)\s*(?:no\s+|without\s+)?({_ALLERGEN_ALT})\b",
+        re.I,
+    ),
+)
+_NEGATED_ALLERGY_PREFIX_RE = re.compile(r"\b(?:not|never|no\s+longer)\s*$", re.I)
+
+
+def is_hinglish_message(text: str) -> bool:
+    """Return True only when user text clearly contains Devanagari or Hindi/Hinglish terms."""
+    if not text or not isinstance(text, str):
+        return False
+    if _DEVANAGARI_RE.search(text):
+        return True
+    if _HINGLISH_PHRASE_RE.search(text):
+        return True
+    return bool(_HINGLISH_WORD_RE.search(text))
+
+
+def extract_chat_safety_constraints(user_message: str) -> tuple[list[str], str | None]:
+    """Deterministically extract allergen exclusions and stricter diet statements from chat text."""
+    if not user_message or not isinstance(user_message, str):
+        return [], None
+
+    text = user_message.strip()
+    found_allergens: list[str] = []
+    for pat in _ALLERGEN_PATTERNS:
+        for match in pat.finditer(text):
+            prefix = text[max(0, match.start() - 20) : match.start()]
+            if _NEGATED_ALLERGY_PREFIX_RE.search(prefix):
+                continue
+            raw_term = re.sub(r"\s+", " ", match.group(1).strip().lower())
+            mapped = _ALLERGEN_TERM_MAP.get(raw_term, raw_term)
+            if mapped and mapped not in found_allergens:
+                found_allergens.append(mapped)
+
+    # Also catch comma-separated tails after "no "/"without "/"allergic to "
+    low = text.lower()
+    stricter_diet: str | None = None
+    if re.search(r"(?<!not\s)(?<!no\s)\bjain\b", low) and not re.search(r"\bnot\s+jain\b", low):
+        stricter_diet = "jain"
+    elif (
+        re.search(
+            r"\b(?:i(?:'m|\s+am)\s+vegetarian|veg\s+only|only\s+veg|pure\s+veg|sirf\s+veg|make\s+it\s+veg|vegetarian\s+only|strictly\s+veg)\b",
+            low,
+        )
+        and not re.search(r"\bnon[\s-]?veg(?:etarian)?\b", low)
+    ):
+        stricter_diet = "veg"
+    elif re.search(r"\b(?:i(?:'m|\s+am)\s+eggetarian|eggetarian\s+only)\b", low):
+        stricter_diet = "eggetarian"
+
+    return merge_effective_allergens([], found_allergens), stricter_diet
 
 
 def _normalize_reply(text: str) -> str:
@@ -227,7 +361,7 @@ def is_clear_yes(text: str) -> bool:
     if "?" in text:
         return False
     norm = _normalize_reply(text)
-    if not norm or _NEGATION_OR_HEDGE_WORDS.search(norm):
+    if not norm or len(norm.split()) > 8 or _NEGATION_OR_HEDGE_WORDS.search(norm):
         return False
     return norm in _CLEAR_YES_PHRASES
 
@@ -510,7 +644,7 @@ def _sanitize_error_body(text: str, api_key: str | None = None, max_len: int = 5
     return cleaned
 
 
-def _compact_dish_for_llm(dish: dict[str, Any], *, include_allergens: bool = False) -> dict[str, Any]:
+def _compact_dish_for_llm(dish: dict[str, Any], *, include_allergens: bool = True) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": dish.get("id"),
         "name": dish.get("name"),
@@ -523,8 +657,8 @@ def _compact_dish_for_llm(dish: dict[str, Any], *, include_allergens: bool = Fal
         out["spice"] = dish.get("spice_level")
     if dish.get("eta_minutes") is not None:
         out["eta"] = dish.get("eta_minutes")
-    if include_allergens and dish.get("allergens"):
-        out["allergens"] = dish.get("allergens")
+    if include_allergens and "allergens" in dish:
+        out["allergens"] = list(dish.get("allergens") or [])
     if dish.get("is_available") is False:
         out["available"] = False
     return out
@@ -940,6 +1074,16 @@ class LLMProvider(ABC):
     ) -> tuple[str, dict[str, str], dict[str, Any]]:
         ...
 
+    def build_stream_request(
+        self,
+        model: str,
+        api_key: str,
+        system_prompt: str,
+        messages: list[TurnMessage],
+        tools: list[ToolSpec],
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+        return self.build_request(model, api_key, system_prompt, messages, tools)
+
     @abstractmethod
     def parse_response(self, model: str, data: dict[str, Any]) -> LLMResponse:
         ...
@@ -955,16 +1099,13 @@ class GeminiProvider(LLMProvider):
     def get_transport(self) -> httpx2.AsyncBaseTransport | None:
         return _gemini_transport
 
-    def build_request(
+    def _build_payload(
         self,
         model: str,
-        api_key: str,
         system_prompt: str,
         messages: list[TurnMessage],
         tools: list[ToolSpec],
-    ) -> tuple[str, dict[str, str], dict[str, Any]]:
-        url = f"{GEMINI_API_BASE}/{model}:generateContent"
-        headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": messages_to_gemini_contents(messages),
@@ -985,7 +1126,31 @@ class GeminiProvider(LLMProvider):
         thinking_level = MODEL_THINKING_LEVELS.get(model)
         if thinking_level:
             payload["generationConfig"] = {"thinkingConfig": {"thinkingLevel": thinking_level}}
-        return url, headers, payload
+        return payload
+
+    def build_request(
+        self,
+        model: str,
+        api_key: str,
+        system_prompt: str,
+        messages: list[TurnMessage],
+        tools: list[ToolSpec],
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+        url = f"{GEMINI_API_BASE}/{model}:generateContent"
+        headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+        return url, headers, self._build_payload(model, system_prompt, messages, tools)
+
+    def build_stream_request(
+        self,
+        model: str,
+        api_key: str,
+        system_prompt: str,
+        messages: list[TurnMessage],
+        tools: list[ToolSpec],
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+        url = f"{GEMINI_API_BASE}/{model}:streamGenerateContent?alt=sse"
+        headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+        return url, headers, self._build_payload(model, system_prompt, messages, tools)
 
     def parse_response(self, model: str, data: dict[str, Any]) -> LLMResponse:
         return parse_gemini_response(data, model)
@@ -1041,6 +1206,21 @@ class OpenAICompatibleProvider(LLMProvider):
             payload["tool_choice"] = "auto"
         return url, headers, payload
 
+    def build_stream_request(
+        self,
+        model: str,
+        api_key: str,
+        system_prompt: str,
+        messages: list[TurnMessage],
+        tools: list[ToolSpec],
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+        url, headers, payload = self.build_request(
+            model, api_key, system_prompt, messages, tools
+        )
+        payload["stream"] = True
+        payload["stream_options"] = {"include_usage": True}
+        return url, headers, payload
+
     def parse_response(self, model: str, data: dict[str, Any]) -> LLMResponse:
         return parse_openai_response(data, model, provider=self.name)
 
@@ -1049,6 +1229,156 @@ _PROVIDERS: dict[str, LLMProvider] = {
     "gemini": GeminiProvider(),
     "groq": OpenAICompatibleProvider(name="groq", api_key_env="GROQ_API_KEY", base_url=GROQ_API_BASE),
 }
+
+TextDeltaCallback = Callable[[str], Awaitable[None]]
+
+
+async def _consume_gemini_sse(
+    resp: httpx2.Response,
+    model: str,
+    on_text_delta: TextDeltaCallback | None = None,
+) -> LLMResponse:
+    """Parse Gemini :streamGenerateContent?alt=sse chunks and emit live text deltas."""
+    text_parts: list[str] = []
+    raw_parts: list[dict[str, Any]] = []
+    tool_calls: list[ToolCall] = []
+    prompt_tok = 0
+    output_tok = 0
+    total_tok = 0
+    call_idx = 0
+
+    async for line in resp.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        raw = line[5:].strip()
+        if not raw or raw == "[DONE]":
+            continue
+        try:
+            chunk = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        usage = chunk.get("usageMetadata") or {}
+        if usage:
+            prompt_tok = max(prompt_tok, int(usage.get("promptTokenCount") or 0))
+            output_tok = max(output_tok, int(usage.get("candidatesTokenCount") or 0))
+            total_tok = max(total_tok, int(usage.get("totalTokenCount") or 0))
+        candidates = chunk.get("candidates") or []
+        if not candidates:
+            continue
+        parts = candidates[0].get("content", {}).get("parts") or []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            raw_parts.append(part)
+            if part.get("text") and not part.get("thought"):
+                delta = str(part["text"])
+                text_parts.append(delta)
+                if on_text_delta is not None and delta:
+                    await on_text_delta(delta)
+            if "functionCall" in part:
+                fc = part["functionCall"] or {}
+                raw_args = fc.get("args") or {}
+                args = dict(raw_args) if isinstance(raw_args, dict) else {}
+                call_id = str(fc.get("id") or f"gemini_call_{call_idx}_{fc.get('name', 'tool')}")
+                call_idx += 1
+                tool_calls.append(
+                    ToolCall(
+                        id=call_id,
+                        name=str(fc.get("name", "")),
+                        args=args,
+                        raw_gemini_part=part,
+                    )
+                )
+
+    if total_tok == 0:
+        total_tok = prompt_tok + output_tok
+    return LLMResponse(
+        text="".join(text_parts).strip(),
+        tool_calls=tool_calls,
+        prompt_tokens=prompt_tok,
+        output_tokens=output_tok,
+        total_tokens=total_tok,
+        model=model,
+        provider="gemini",
+        raw_gemini_parts=raw_parts or None,
+    )
+
+
+async def _consume_openai_sse(
+    resp: httpx2.Response,
+    model: str,
+    provider: str = "groq",
+    on_text_delta: TextDeltaCallback | None = None,
+) -> LLMResponse:
+    """Parse OpenAI/Groq streaming SSE chunks, assembling tool calls and emitting text deltas."""
+    text_parts: list[str] = []
+    tc_acc: dict[int, dict[str, Any]] = {}
+    prompt_tok = 0
+    output_tok = 0
+    total_tok = 0
+
+    async for line in resp.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        raw = line[5:].strip()
+        if not raw or raw == "[DONE]":
+            continue
+        try:
+            chunk = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        usage = chunk.get("usage") or {}
+        if usage:
+            prompt_tok = max(prompt_tok, int(usage.get("prompt_tokens") or 0))
+            output_tok = max(output_tok, int(usage.get("completion_tokens") or 0))
+            total_tok = max(total_tok, int(usage.get("total_tokens") or (prompt_tok + output_tok)))
+        choices = chunk.get("choices") or []
+        if not choices:
+            continue
+        delta = choices[0].get("delta") or {}
+        if delta.get("content"):
+            piece = str(delta["content"])
+            text_parts.append(piece)
+            if on_text_delta is not None and piece:
+                await on_text_delta(piece)
+        for raw_tc in delta.get("tool_calls") or []:
+            if not isinstance(raw_tc, dict):
+                continue
+            idx = int(raw_tc.get("index", 0))
+            slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+            if raw_tc.get("id"):
+                slot["id"] = str(raw_tc["id"])
+            fn = raw_tc.get("function") or {}
+            if fn.get("name"):
+                slot["name"] += str(fn["name"])
+            if fn.get("arguments"):
+                slot["arguments"] += str(fn["arguments"])
+
+    tool_calls: list[ToolCall] = []
+    for idx in sorted(tc_acc):
+        slot = tc_acc[idx]
+        raw_args = slot["arguments"]
+        args: dict[str, Any] = {}
+        if isinstance(raw_args, str) and raw_args.strip():
+            try:
+                parsed = json.loads(raw_args)
+                args = parsed if isinstance(parsed, dict) else {}
+            except json.JSONDecodeError:
+                args = {}
+        call_id = slot["id"] or f"{provider}_call_{idx}_{slot['name'] or 'tool'}"
+        tool_calls.append(ToolCall(id=call_id, name=slot["name"], args=args))
+
+    if total_tok == 0:
+        total_tok = prompt_tok + output_tok
+    return LLMResponse(
+        text="".join(text_parts).strip(),
+        tool_calls=tool_calls,
+        prompt_tokens=prompt_tok,
+        output_tokens=output_tok,
+        total_tokens=total_tok,
+        model=model,
+        provider=provider,
+    )
 
 
 async def _call_single_target(
@@ -1060,11 +1390,18 @@ async def _call_single_target(
     tools: list[ToolSpec],
     *,
     deadline: float,
+    on_text_delta: TextDeltaCallback | None = None,
 ) -> LLMResponse:
-    """Call one provider/model with 20s timeout, turn deadline, and 2 429/503 retries."""
-    url, headers, payload = provider.build_request(
-        target.model, api_key, system_prompt, messages, tools
-    )
+    """Call one provider/model with streaming SSE, 20s timeout, turn deadline, and 2 retries."""
+    use_stream = on_text_delta is not None
+    if use_stream:
+        url, headers, payload = provider.build_stream_request(
+            target.model, api_key, system_prompt, messages, tools
+        )
+    else:
+        url, headers, payload = provider.build_request(
+            target.model, api_key, system_prompt, messages, tools
+        )
     last_reason = f"HTTP error on {target.key}"
     saw_503_or_timeout = False
 
@@ -1080,7 +1417,38 @@ async def _call_single_target(
 
         try:
             async with httpx2.AsyncClient(**client_kwargs) as client:
-                resp = await client.post(url, headers=headers, json=payload)
+                if use_stream:
+                    async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                        if resp.status_code == 200:
+                            _model_cooldown_until.pop(target.key, None)
+                            _model_cooldown_reason.pop(target.key, None)
+                            ctype = (resp.headers.get("content-type") or "").lower()
+                            if "text/event-stream" in ctype:
+                                if target.provider == "gemini":
+                                    return await _consume_gemini_sse(
+                                        resp, target.model, on_text_delta=on_text_delta
+                                    )
+                                return await _consume_openai_sse(
+                                    resp,
+                                    target.model,
+                                    provider=target.provider,
+                                    on_text_delta=on_text_delta,
+                                )
+                            raw_body = await resp.aread()
+                            parsed = provider.parse_response(target.model, json.loads(raw_body))
+                            if parsed.text and not parsed.tool_calls and on_text_delta is not None:
+                                await on_text_delta(parsed.text)
+                            return parsed
+                        status_code = resp.status_code
+                        err_text = (await resp.aread()).decode("utf-8", errors="replace")
+                else:
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 200:
+                        _model_cooldown_until.pop(target.key, None)
+                        _model_cooldown_reason.pop(target.key, None)
+                        return provider.parse_response(target.model, resp.json())
+                    status_code = resp.status_code
+                    err_text = resp.text
         except httpx2.TimeoutException:
             saw_503_or_timeout = True
             mark_model_cooldown(target.key, reason="timeout")
@@ -1101,13 +1469,8 @@ async def _call_single_target(
             )
             raise RuntimeError(f"network_error on {target.key}") from None
 
-        if resp.status_code == 200:
-            _model_cooldown_until.pop(target.key, None)
-            _model_cooldown_reason.pop(target.key, None)
-            return provider.parse_response(target.model, resp.json())
-
-        if is_daily_quota_error(resp.status_code, resp.text):
-            sanitized = _sanitize_error_body(resp.text, api_key)
+        if is_daily_quota_error(status_code, err_text):
+            sanitized = _sanitize_error_body(err_text, api_key)
             mark_model_cooldown(
                 target.key,
                 seconds=DAILY_QUOTA_COOLDOWN_SECONDS,
@@ -1122,26 +1485,26 @@ async def _call_single_target(
             )
             raise RuntimeError(f"daily_quota_429 on {target.key}")
 
-        last_reason = f"http_{resp.status_code} on {target.key}"
-        if resp.status_code == 503:
+        last_reason = f"http_{status_code} on {target.key}"
+        if status_code == 503:
             saw_503_or_timeout = True
-        if resp.status_code in (400, 413):
+        if status_code in (400, 413):
             logger.warning(
                 "genie_llm_error_body provider=%s model=%s status=%d attempt=%d body=%s",
                 target.provider,
                 target.model,
-                resp.status_code,
+                status_code,
                 attempt + 1,
-                _sanitize_error_body(resp.text, api_key),
+                _sanitize_error_body(err_text, api_key),
             )
         logger.warning(
             "genie_llm_status provider=%s model=%s status=%d attempt=%d",
             target.provider,
             target.model,
-            resp.status_code,
+            status_code,
             attempt + 1,
         )
-        if resp.status_code in (429, 503) and attempt < MAX_LLM_RETRIES:
+        if status_code in (429, 503) and attempt < MAX_LLM_RETRIES:
             backoff = RETRY_BACKOFF_SECONDS[min(attempt, len(RETRY_BACKOFF_SECONDS) - 1)]
             remaining_after = deadline - _monotonic_fn()
             if remaining_after <= 0:
@@ -1169,6 +1532,7 @@ async def _call_model_chain(
     tools: list[ToolSpec],
     *,
     deadline: float | None = None,
+    on_text_delta: TextDeltaCallback | None = None,
 ) -> LLMResponse:
     """Execute the configured provider/model fallback chain.
 
@@ -1208,7 +1572,14 @@ async def _call_model_chain(
             continue
         try:
             res = await _call_single_target(
-                provider, target, api_key, system_prompt, messages, tools, deadline=turn_deadline
+                provider,
+                target,
+                api_key,
+                system_prompt,
+                messages,
+                tools,
+                deadline=turn_deadline,
+                on_text_delta=on_text_delta,
             )
             if idx > 0:
                 logger.info(
@@ -1245,16 +1616,26 @@ def ensure_genie_tables() -> None:
                 cur.execute(GENIE_TABLES_SQL)
 
 
-def _build_system_prompt(user: UserProfile) -> str:
-    allergens = ", ".join(user.allergens) if user.allergens else "none"
+def _build_system_prompt(
+    user: UserProfile,
+    *,
+    effective_allergens: list[str] | None = None,
+    effective_diet: str | None = None,
+    live_context: str = "",
+) -> str:
+    allergens_list = (
+        effective_allergens if effective_allergens is not None else list(user.allergens)
+    )
+    diet_str = effective_diet if effective_diet is not None else user.diet
+    allergens = ", ".join(allergens_list) if allergens_list else "none"
     budget = f"Rs {user.default_budget}" if user.default_budget is not None else "not set"
     address = user.delivery_address or "not set"
     city = user.city or "not set"
-    return (
+    prompt = (
         "You are Twiggy Genie, a helpful, concise food-ordering assistant.\n"
         f"Authenticated user profile (already known — DO NOT ask the user for these):\n"
         f"- city: {city}\n"
-        f"- diet: {user.diet}\n"
+        f"- diet: {diet_str}\n"
         f"- allergens: {allergens}\n"
         f"- default_budget: {budget}\n"
         f"- delivery_address: {address}\n\n"
@@ -1272,20 +1653,27 @@ def _build_system_prompt(user: UserProfile) -> str:
         "call `preview_order` so the user sees a cart preview with exact total and warnings before "
         "confirming. If no safe dish exists, explain why without adding anything.\n"
         "5. Handle multi-turn follow-ups ('make it two', 'swap the paneer for something less spicy', "
-        "'show me my cart', 'remove that item', 'find another restaurant', 'track my order'). "
-        "Remember `add_to_cart` sets the exact quantity and `quantity=0` removes an item.\n"
+        "'show me my cart', 'remove that item', 'find another restaurant', 'track my order', "
+        "'order my usual'). Remember `add_to_cart` sets the exact quantity and `quantity=0` removes "
+        "an item. When swapping a dish, remove the old dish (`quantity=0`) and add the replacement "
+        "from the same restaurant, then call `preview_order`.\n"
         "6. Search at most once, then answer or act on the returned results. Never re-call "
         "`search_restaurants` or `get_menu` with the same parameters in the same turn. Tool results "
-        "are capped to top matches; pass targeted filters (`q`, `cuisine`, `max_price`, `spice_max`) "
-        "when calling a tool.\n"
-        "7. Understand Hinglish naturally and reply in the user's style (Hinglish if they write "
-        "Hinglish, clear English otherwise).\n"
+        "are capped to top matches; pass targeted filters (`q`, `cuisine`, `max_price`, `spice_max`, "
+        "`exclude_allergens`) when calling a tool.\n"
+        "7. Default strictly to clear, natural English. ONLY reply in Hinglish if the user's message "
+        "clearly contains Hindi/Hinglish words (e.g., kuch, khana, bhai, yaar, kar do, batao, accha, "
+        "chahiye). Never switch to Hinglish on an English request.\n"
         "8. You cannot place orders directly. Always present the preview summary (items, exact "
         "total, ETA, delivery address, warnings) and ask the user to reply 'yes' to confirm or "
         "'no' to cancel.\n"
-        "9. If a user has an unsupported allergen (e.g. fish) or a dish violates diet/allergens, "
-        "clearly explain why no safe option is available or refuse safely."
+        "9. If a user has an unsupported allergen (e.g. fish) or a dish violates diet/allergens "
+        "(including allergens stated in chat), clearly explain why no safe option is available or "
+        "refuse safely."
     )
+    if live_context:
+        prompt += f"\n\n{live_context}"
+    return prompt
 
 
 def _parse_mcp_result(result: Any) -> tuple[dict[str, Any] | list[Any] | str, bool]:
@@ -1331,7 +1719,8 @@ def _create_or_load_conversation(
                     cur.execute(
                         """
                         SELECT id, pending_confirmation_id, pending_cart_version,
-                               pending_total, pending_ack_required, pending_ack_total
+                               pending_total, pending_ack_required, pending_ack_total,
+                               session_allergens, session_diet
                         FROM genie_conversations
                         WHERE id = %s AND user_id = %s
                         """,
@@ -1350,6 +1739,8 @@ def _create_or_load_conversation(
                         "pending_total": row[3],
                         "pending_ack_required": bool(row[4]),
                         "pending_ack_total": row[5],
+                        "session_allergens": list(row[6] or []),
+                        "session_diet": row[7],
                     }
 
                 cur.execute(
@@ -1367,7 +1758,113 @@ def _create_or_load_conversation(
                     "pending_total": None,
                     "pending_ack_required": False,
                     "pending_ack_total": None,
+                    "session_allergens": [],
+                    "session_diet": None,
                 }
+
+
+def _update_session_safety_state(
+    conversation_id: UUID,
+    user_id: UUID,
+    *,
+    session_allergens: list[str],
+    session_diet: str | None,
+) -> None:
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE genie_conversations
+                    SET session_allergens = %s,
+                        session_diet = %s,
+                        updated_at = now()
+                    WHERE id = %s AND user_id = %s
+                    """,
+                    (session_allergens, session_diet, conversation_id, user_id),
+                )
+
+
+def _fetch_live_context_for_llm(
+    user: UserProfile,
+    session_allergens: list[str],
+    session_diet: str | None,
+) -> str:
+    """Build a compact live snapshot of cart, session constraints, recent orders, and favorites (G2)."""
+    lines: list[str] = []
+    if session_allergens:
+        lines.append(f"Active chat-stated allergen exclusions: {', '.join(session_allergens)}")
+    if session_diet and session_diet != user.diet:
+        lines.append(f"Active chat-stated stricter diet: {session_diet}")
+
+    try:
+        cart = view_cart_for_user(user, now=get_now(), exclude_allergens=session_allergens)
+        if cart.items:
+            lines.append(
+                f"Live cart (restaurant_id={cart.restaurant_id}, restaurant_name={cart.restaurant_name}, "
+                f"version={cart.version}, subtotal=Rs {cart.subtotal}):"
+            )
+            for it in cart.items:
+                lines.append(
+                    f"  - dish_id={it.dish_id} | name={it.dish_name} | qty={it.quantity} | "
+                    f"spice_level={it.spice_level} | unit_price=Rs {it.unit_price} | "
+                    f"allergens={it.allergens}"
+                )
+        else:
+            lines.append("Live cart: empty")
+    except Exception:
+        pass
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT o.id, o.restaurant_id, r.name, o.status, o.total_amount, o.created_at
+                    FROM orders o
+                    JOIN restaurants r ON r.id = o.restaurant_id
+                    WHERE o.user_id = %s
+                    ORDER BY o.created_at DESC
+                    LIMIT 2
+                    """,
+                    (user.id,),
+                )
+                recent_orders = cur.fetchall()
+                if recent_orders:
+                    lines.append("Recent orders:")
+                    for oid, rid, rname, st, tot, _cat in recent_orders:
+                        lines.append(
+                            f"  - order_id={oid} | restaurant={rname} ({rid}) | status={st} | total=Rs {tot}"
+                        )
+
+                cur.execute(
+                    """
+                    SELECT oi.dish_id, oi.dish_name, o.restaurant_id, r.name,
+                           SUM(oi.quantity) AS total_qty, COUNT(DISTINCT o.id) AS order_cnt
+                    FROM orders o
+                    JOIN order_items oi ON oi.order_id = o.id
+                    JOIN restaurants r ON r.id = o.restaurant_id
+                    WHERE o.user_id = %s AND o.status <> 'CANCELLED'
+                    GROUP BY oi.dish_id, oi.dish_name, o.restaurant_id, r.name
+                    ORDER BY order_cnt DESC, total_qty DESC, oi.dish_name ASC
+                    LIMIT 3
+                    """,
+                    (user.id,),
+                )
+                favorites = cur.fetchall()
+                if favorites:
+                    lines.append("Top favorite dishes (preference memory for 'my usual'):")
+                    for did, dname, rid, rname, qty_sum, ord_cnt in favorites:
+                        lines.append(
+                            f"  - dish_id={did} | {dname} from {rname} ({rid}) "
+                            f"[ordered {ord_cnt}x, {qty_sum} qty]"
+                        )
+    except Exception:
+        pass
+
+    if not lines:
+        return ""
+    return "Live state snapshot (trusted server state):\n" + "\n".join(lines)
 
 
 def _update_pending_state(
@@ -1461,49 +1958,80 @@ def _load_history_for_llm(conversation_id: UUID, user_id: UUID) -> list[TurnMess
                     SELECT id, role, content, created_at
                     FROM genie_messages
                     WHERE conversation_id = %s AND user_id = %s
-                      AND role IN ('user', 'assistant')
                     ORDER BY created_at DESC, id DESC
                     LIMIT %s
                 ) recent
                 ORDER BY created_at ASC, id ASC
                 """,
-                (conversation_id, user_id, MAX_HISTORY_MESSAGES),
+                (conversation_id, user_id, MAX_HISTORY_MESSAGES * 2),
             )
             rows = cur.fetchall()
 
     messages: list[TurnMessage] = []
+    pending_refs: list[str] = []
     for role, content in rows:
-        text = content.get("text") if isinstance(content, dict) else None
+        if not isinstance(content, dict):
+            continue
+        if role == "tool" and not content.get("is_error"):
+            res = content.get("result")
+            tname = content.get("name")
+            if isinstance(res, dict) and tname in ("add_to_cart", "view_cart", "preview_order"):
+                rid = res.get("restaurant_id")
+                items = res.get("items") or []
+                for it in items[:4]:
+                    if isinstance(it, dict) and it.get("dish_id"):
+                        pending_refs.append(
+                            f"{it.get('dish_id')} ({it.get('dish_name')}, qty={it.get('quantity')}, "
+                            f"rest={rid})"
+                        )
+            elif isinstance(res, dict) and tname == "get_menu":
+                rest = res.get("restaurant") or {}
+                if rest.get("id"):
+                    pending_refs.append(f"menu:{rest.get('id')} ({rest.get('name')})")
+            continue
+
+        text = content.get("text")
         if not text:
             continue
+        text_str = str(text)
+        if role == "assistant" and pending_refs:
+            uniq_refs = list(dict.fromkeys(pending_refs))[:5]
+            text_str = f"{text_str}\n[context refs: {'; '.join(uniq_refs)}]"
+            pending_refs.clear()
         messages.append(
             TurnMessage(
                 role="user" if role == "user" else "assistant",
-                text=str(text),
+                text=text_str,
             )
         )
-    return messages
+    return messages[-MAX_HISTORY_MESSAGES:]
 
 
-def _format_cart_summary(cart_data: dict[str, Any]) -> str:
+def _format_cart_summary(cart_data: dict[str, Any], *, hinglish: bool = False) -> str:
     items = cart_data.get("items") or []
     if not items:
+        if hinglish:
+            return "Aapka cart abhi khaali hai. Batayein kya khana hai, main safe options dhoondh dunga."
         return "Your cart is currently empty. Tell me what you'd like to eat and I'll find safe options."
     lines = [
         f"- {it.get('quantity')}x {it.get('dish_name')} (Rs {it.get('line_total')})"
         for it in items
     ]
     rest = cart_data.get("restaurant_name") or cart_data.get("restaurant_id") or "your selected restaurant"
-    summary = f"Here is your cart from {rest}:\n" + "\n".join(lines)
+    header = f"Aapka cart ({rest}):\n" if hinglish else f"Here is your cart from {rest}:\n"
+    summary = header + "\n".join(lines)
     summary += f"\nSubtotal: Rs {cart_data.get('subtotal', '0.00')}"
     warnings = cart_data.get("warnings") or []
     if warnings:
         summary += "\n\nNote:\n" + "\n".join(f"- {w}" for w in warnings)
-    summary += "\n\nReply 'preview' when you're ready to preview the order, or let me know if you'd like to change anything."
+    if hinglish:
+        summary += "\n\nReady ho toh 'preview' likhein, ya kuch badalna ho toh batayein."
+    else:
+        summary += "\n\nReply 'preview' when you're ready to preview the order, or let me know if you'd like to change anything."
     return summary
 
 
-def _format_preview_prompt(prev_data: dict[str, Any]) -> str:
+def _format_preview_prompt(prev_data: dict[str, Any], *, hinglish: bool = False) -> str:
     items = prev_data.get("items") or []
     lines = [
         f"- {it.get('quantity')}x {it.get('dish_name')} (Rs {it.get('line_total')})"
@@ -1513,21 +2041,32 @@ def _format_preview_prompt(prev_data: dict[str, Any]) -> str:
     eta = prev_data.get("eta_minutes")
     addr = prev_data.get("delivery_address", "")
     warnings = prev_data.get("warnings") or []
-    summary = "Order preview:\n" + "\n".join(lines)
+    summary = ("Order preview:\n" if not hinglish else "Aapke order ka preview:\n") + "\n".join(lines)
     summary += f"\nTotal: Rs {total}"
     if eta is not None:
         summary += f" | ETA: ~{eta} min"
     if addr:
-        summary += f"\nDelivery address: {addr}"
+        addr_label = "Delivery address" if not hinglish else "Delivery pata"
+        summary += f"\n{addr_label}: {addr}"
     if warnings:
-        summary += "\n\nImportant:\n" + "\n".join(f"- {w}" for w in warnings)
+        warn_label = "Important" if not hinglish else "Zaroori note"
+        summary += f"\n\n{warn_label}:\n" + "\n".join(f"- {w}" for w in warnings)
     if prev_data.get("requires_acknowledgement"):
-        summary += (
-            f"\n\nPlease reply 'yes' to explicitly confirm the exact total of Rs {total} "
-            "and place this order, or 'no' to cancel."
-        )
+        if hinglish:
+            summary += (
+                f"\n\nExact total Rs {total} confirm karke order place karne ke liye 'haan' ya 'yes' "
+                "likhein, ya cancel karne ke liye 'nahi' / 'no' likhein."
+            )
+        else:
+            summary += (
+                f"\n\nPlease reply 'yes' to explicitly confirm the exact total of Rs {total} "
+                "and place this order, or 'no' to cancel."
+            )
     else:
-        summary += "\n\nReply 'yes' to place this order, or 'no' to cancel."
+        if hinglish:
+            summary += "\n\nOrder place karne ke liye 'haan' ya 'yes' likhein, ya cancel karne ke liye 'nahi' / 'no' likhein."
+        else:
+            summary += "\n\nReply 'yes' to place this order, or 'no' to cancel."
     return summary
 
 
@@ -1698,6 +2237,46 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
         )
         conv_id: UUID = conv["id"]
 
+        # Extract chat-stated safety constraints deterministically in Python code
+        # and persist merged session_allergens / session_diet BEFORE calling the LLM.
+        extracted_allergens, extracted_diet = extract_chat_safety_constraints(user_message)
+        prior_session_allergens: list[str] = list(conv.get("session_allergens") or [])
+        prior_session_diet: str | None = conv.get("session_diet")
+        new_session_allergens = merge_effective_allergens(
+            prior_session_allergens, extracted_allergens
+        )
+        base_diet_for_merge = (
+            merge_effective_diet(current_user.diet, prior_session_diet)
+            if prior_session_diet
+            else current_user.diet
+        )
+        merged_effective_diet = merge_effective_diet(base_diet_for_merge, extracted_diet)
+        new_session_diet: str | None = (
+            merged_effective_diet if merged_effective_diet != current_user.diet else None
+        )
+        if (
+            new_session_allergens != prior_session_allergens
+            or new_session_diet != prior_session_diet
+        ):
+            await anyio.to_thread.run_sync(
+                lambda: _update_session_safety_state(
+                    conv_id,
+                    current_user.id,
+                    session_allergens=new_session_allergens,
+                    session_diet=new_session_diet,
+                )
+            )
+        effective_allergens = merge_effective_allergens(
+            current_user.allergens, new_session_allergens
+        )
+        user_is_hinglish = is_hinglish_message(user_message)
+        stricter_veg_filter: str | None = (
+            merged_effective_diet
+            if merged_effective_diet != current_user.diet
+            and merged_effective_diet in ("veg", "jain", "eggetarian")
+            else None
+        )
+
         async def event_generator() -> AsyncIterator[dict[str, str]]:
             start_time = time.perf_counter()
             turn_deadline = _monotonic_fn() + TURN_TIMEOUT_SECONDS
@@ -1786,7 +2365,28 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                     )
                                     abort_msg: str | None = None
 
-                                    if conv["pending_ack_required"]:
+                                    # Defense-in-depth: re-verify live cart items against
+                                    # merged session_allergens / session_diet before placing.
+                                    for c_item in cart_data.get("items") or []:
+                                        if not isinstance(c_item, dict):
+                                            continue
+                                        item_safety = check_dish_safety(
+                                            merged_effective_diet,
+                                            effective_allergens,
+                                            c_item.get("veg_type"),
+                                            c_item.get("jain_friendly"),
+                                            list(c_item.get("allergens") or []),
+                                            c_item.get("allergen_status"),
+                                        )
+                                        if not item_safety.allowed:
+                                            abort_msg = (
+                                                f"Order blocked for your safety: "
+                                                f"{c_item.get('dish_name', 'item')} — "
+                                                f"{item_safety.message}"
+                                            )
+                                            break
+
+                                    if not abort_msg and conv["pending_ack_required"]:
                                         exact_total_str = str(
                                             Decimal(str(conv["pending_ack_total"])).quantize(
                                                 Decimal("0.01")
@@ -1848,6 +2448,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                     if abort_msg:
                                         assistant_chunks.append(abort_msg)
                                         yield _sse_event("text", {"delta": abort_msg})
+                                        yield _sse_event("cart", cart_data)
                                     elif conf_to_place:
                                         place_args = {"confirmation_id": conf_to_place}
                                         yield _sse_event(
@@ -1883,6 +2484,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 else "Order could not be placed."
                                             )
                                             msg = f"I could not place the order: {err_detail}"
+                                            yield _sse_event("cart", cart_data)
                                         else:
                                             order_placed = True
                                             msg = (
@@ -1890,14 +2492,23 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 f"Status: {place_data['status']} | "
                                                 f"Total: Rs {place_data['total_amount']}"
                                             )
+                                            # Emit empty cart snapshot directly (avoids an extra MCP+DB round-trip).
+                                            yield _sse_event(
+                                                "cart",
+                                                {
+                                                    "cart_id": cart_data.get("cart_id"),
+                                                    "restaurant_id": None,
+                                                    "restaurant_name": None,
+                                                    "version": int(cart_data.get("version") or 0) + 1,
+                                                    "is_open_now": None,
+                                                    "closed_reason": None,
+                                                    "items": [],
+                                                    "subtotal": "0.00",
+                                                    "warnings": [],
+                                                },
+                                            )
                                         assistant_chunks.append(msg)
                                         yield _sse_event("text", {"delta": msg})
-
-                                    latest_cart, latest_err = _parse_mcp_result(
-                                        await session.call_tool("view_cart", {})
-                                    )
-                                    if not latest_err and isinstance(latest_cart, dict):
-                                        yield _sse_event("cart", latest_cart)
 
                             elif has_pending and is_clear_no(user_message):
                                 await anyio.to_thread.run_sync(
@@ -1929,7 +2540,18 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                     if t.name not in FORBIDDEN_LLM_TOOLS
                                 ]
 
-                                system_prompt = _build_system_prompt(current_user)
+                                live_context = await anyio.to_thread.run_sync(
+                                    _fetch_live_context_for_llm,
+                                    current_user,
+                                    new_session_allergens,
+                                    new_session_diet,
+                                )
+                                system_prompt = _build_system_prompt(
+                                    current_user,
+                                    effective_allergens=effective_allergens,
+                                    effective_diet=merged_effective_diet,
+                                    live_context=live_context,
+                                )
                                 messages = await anyio.to_thread.run_sync(
                                     _load_history_for_llm, conv_id, current_user.id
                                 )
@@ -1961,7 +2583,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             TurnMessage(
                                                 role="user",
                                                 text=(
-                                                    "Tool-call limit (3) reached for this turn. "
+                                                    f"Tool-call limit ({MAX_TOOL_CALLS_PER_TURN}) reached for this turn. "
                                                     "Respond concisely in plain text using only the "
                                                     "tool results already retrieved above. Do not "
                                                     "call any tools."
@@ -1970,17 +2592,48 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         )
 
                                     llm_calls += 1
+                                    streamed_any_text = False
                                     if llm_fn is not None:
                                         llm_res = await llm_fn(
                                             system_prompt, messages, active_tools
                                         )
                                     else:
-                                        llm_res = await _call_model_chain(
-                                            system_prompt,
-                                            messages,
-                                            active_tools,
-                                            deadline=turn_deadline,
-                                        )
+                                        # True token streaming via background task + queue.
+                                        stream_q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+                                        async def _push_delta(chunk: str) -> None:
+                                            await stream_q.put(("delta", chunk))
+
+                                        async def _run_chain() -> None:
+                                            try:
+                                                res = await _call_model_chain(
+                                                    system_prompt,
+                                                    messages,
+                                                    active_tools,
+                                                    deadline=turn_deadline,
+                                                    on_text_delta=_push_delta if not latest_preview_prompt else None,
+                                                )
+                                                await stream_q.put(("done", res))
+                                            except BaseException as exc:
+                                                await stream_q.put(("error", exc))
+
+                                        chain_task = asyncio.create_task(_run_chain())
+                                        try:
+                                            while True:
+                                                kind, payload_item = await stream_q.get()
+                                                if kind == "delta":
+                                                    if payload_item:
+                                                        streamed_any_text = True
+                                                        assistant_chunks.append(payload_item)
+                                                        yield _sse_event("text", {"delta": payload_item})
+                                                elif kind == "done":
+                                                    llm_res = payload_item
+                                                    break
+                                                elif kind == "error":
+                                                    raise payload_item
+                                        finally:
+                                            if not chain_task.done():
+                                                chain_task.cancel()
                                     prompt_tokens += llm_res.prompt_tokens
                                     output_tokens += llm_res.output_tokens
                                     total_tokens += llm_res.total_tokens
@@ -2000,12 +2653,13 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         if latest_preview_prompt:
                                             # Emit the authoritative code-formatted preview once
                                             # (exact DB totals, ETA, address, warnings; zero duplication).
-                                            joined = latest_preview_prompt
-                                        else:
+                                            assistant_chunks.append(latest_preview_prompt)
+                                            yield _sse_event("text", {"delta": latest_preview_prompt})
+                                        elif not streamed_any_text:
                                             joined = llm_res.text.strip()
-                                        if joined:
-                                            assistant_chunks.append(joined)
-                                            yield _sse_event("text", {"delta": joined})
+                                            if joined:
+                                                assistant_chunks.append(joined)
+                                                yield _sse_event("text", {"delta": joined})
                                         break
 
                                     tool_results: list[ToolResult] = []
@@ -2060,6 +2714,32 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         # HARD CODE BLOCK: Strip acknowledge_total from LLM preview calls.
                                         if tool_name == "preview_order":
                                             call_args.pop("acknowledge_total", None)
+
+                                        # HARD CODE INJECTION: Always merge chat-stated session_allergens
+                                        # (and stricter session_diet) into tool calls in code, even if
+                                        # the LLM forgets to pass them.
+                                        if tool_name in ("search_restaurants", "get_menu", "add_to_cart"):
+                                            raw_llm_excl = call_args.get("exclude_allergens")
+                                            llm_excl = (
+                                                [str(x) for x in raw_llm_excl if isinstance(x, str)]
+                                                if isinstance(raw_llm_excl, list)
+                                                else []
+                                            )
+                                            merged_call_excl = merge_effective_allergens(
+                                                effective_allergens, llm_excl
+                                            )
+                                            if merged_call_excl:
+                                                call_args["exclude_allergens"] = merged_call_excl
+                                        if (
+                                            tool_name in ("search_restaurants", "get_menu")
+                                            and stricter_veg_filter
+                                        ):
+                                            llm_veg = call_args.get("veg")
+                                            if not isinstance(llm_veg, str) or (
+                                                merge_effective_diet(stricter_veg_filter, llm_veg)
+                                                == stricter_veg_filter
+                                            ):
+                                                call_args["veg"] = stricter_veg_filter
 
                                         # Deduplicate repeated read-only calls inside the same turn
                                         # so the model does not re-search data it already received.
@@ -2172,7 +2852,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 pending_conf_after = True
                                                 pending_ack_after = False
                                             latest_preview_prompt = _format_preview_prompt(
-                                                result_data
+                                                result_data, hinglish=user_is_hinglish
                                             )
 
                                         tool_results.append(
@@ -2276,13 +2956,17 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 )
                                                 pending_conf_after = True
                                                 pending_ack_after = False
-                                            fallback_text = _format_preview_prompt(prev_data)
+                                            fallback_text = _format_preview_prompt(
+                                                prev_data, hinglish=user_is_hinglish
+                                            )
 
                                     if not fallback_text:
                                         if latest_preview_prompt:
                                             fallback_text = latest_preview_prompt
                                         elif not latest_err and isinstance(latest_cart, dict) and latest_cart.get("items"):
-                                            fallback_text = _format_cart_summary(latest_cart)
+                                            fallback_text = _format_cart_summary(
+                                                latest_cart, hinglish=user_is_hinglish
+                                            )
                                         else:
                                             fallback_text = (
                                                 "I couldn't complete a full reply for that request. "

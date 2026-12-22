@@ -200,6 +200,8 @@ CREATE TABLE IF NOT EXISTS genie_conversations (
     pending_total            NUMERIC(10, 2),
     pending_ack_required     BOOLEAN NOT NULL DEFAULT FALSE,
     pending_ack_total        NUMERIC(10, 2),
+    session_allergens        TEXT[] NOT NULL DEFAULT '{}',
+    session_diet             TEXT,
     created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );

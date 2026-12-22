@@ -14,6 +14,7 @@ Enforces:
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 from datetime import datetime, time
 from decimal import Decimal
@@ -26,6 +27,34 @@ IST = ZoneInfo("Asia/Kolkata")
 # Documented average urban delivery speed (20 km/h = 3 minutes per km).
 AVG_DELIVERY_SPEED_KMH = 20.0
 EARTH_RADIUS_KM = 6371.0
+
+# Diet strictness ordering (higher = stricter). 'unknown' always fails closed.
+_DIET_STRICTNESS: dict[str, int] = {
+    "nonveg": 0,
+    "eggetarian": 1,
+    "veg": 2,
+    "jain": 3,
+}
+_DIET_ALIASES: dict[str, str] = {
+    "nonveg": "nonveg",
+    "non-veg": "nonveg",
+    "non_veg": "nonveg",
+    "non veg": "nonveg",
+    "eggetarian": "eggetarian",
+    "egg": "eggetarian",
+    "veg": "veg",
+    "vegetarian": "veg",
+    "jain": "jain",
+}
+
+
+def should_enforce_realtime_hours() -> bool:
+    """Read ENFORCE_REALTIME_HOURS env flag (default true).
+
+    Note: restaurants.is_open=False ALWAYS blocks ordering regardless of this flag.
+    """
+    raw = os.getenv("ENFORCE_REALTIME_HOURS", "true")
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
 @dataclass(frozen=True)
@@ -46,6 +75,41 @@ def to_ist(now: datetime | None) -> datetime:
     if now.tzinfo is None:
         return now.replace(tzinfo=IST)
     return now.astimezone(IST)
+
+
+def merge_effective_allergens(
+    profile_allergens: list[str] | tuple[str, ...] | set[str] | None,
+    extra_allergens: list[str] | tuple[str, ...] | set[str] | None = None,
+) -> list[str]:
+    """Merge saved profile allergens with session/request exclusions.
+
+    Normalizes known aliases via seed.normalize_user_allergens() and preserves
+    unsupported allergens (e.g. 'fish', 'sesame') so guardrails fail closed.
+    """
+    combined: list[str] = []
+    if profile_allergens:
+        combined.extend(str(a) for a in profile_allergens if isinstance(a, str))
+    if extra_allergens:
+        combined.extend(str(a) for a in extra_allergens if isinstance(a, str))
+    return normalize_user_allergens(combined)
+
+
+def merge_effective_diet(
+    profile_diet: str | None,
+    requested_diet: str | None = None,
+) -> str:
+    """Tighten diet for a session/request without ever widening past profile_diet."""
+    base = _DIET_ALIASES.get((profile_diet or "").strip().lower())
+    if base is None:
+        return "unknown"
+    if not requested_diet or not isinstance(requested_diet, str):
+        return base
+    req = _DIET_ALIASES.get(requested_diet.strip().lower())
+    if req is None:
+        return base
+    if _DIET_STRICTNESS[req] > _DIET_STRICTNESS[base]:
+        return req
+    return base
 
 
 def unsupported_user_allergens(user_allergens: list[str] | tuple[str, ...] | set[str]) -> list[str]:
@@ -203,14 +267,23 @@ def is_restaurant_open(
     opens_at: time | None,
     closes_at: time | None,
     now: datetime | None = None,
+    *,
+    enforce_hours: bool | None = None,
 ) -> GuardrailResult:
-    """Return whether a restaurant is open right now in IST (handles overnight hours)."""
+    """Return whether a restaurant is open right now in IST (handles overnight hours).
+
+    is_open=False ALWAYS blocks ordering regardless of ENFORCE_REALTIME_HOURS.
+    """
     if is_open is not True:
         return GuardrailResult(
             allowed=False,
             code="restaurant_closed",
             message="Restaurant is currently closed.",
         )
+
+    check_hours = should_enforce_realtime_hours() if enforce_hours is None else enforce_hours
+    if not check_hours:
+        return GuardrailResult(allowed=True)
 
     if opens_at is None or closes_at is None:
         return GuardrailResult(

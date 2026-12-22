@@ -15,10 +15,15 @@ Security invariants:
 
 from __future__ import annotations
 
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+import math
+import os
 from pathlib import Path
+import threading
+import time
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
@@ -36,6 +41,7 @@ from auth import (
     hash_password,
     issue_token,
     normalize_email,
+    revoke_token,
     validate_address,
     validate_allergens,
     validate_budget,
@@ -61,9 +67,46 @@ async def lifespan(_app: FastAPI):
         close_pool()
 
 
-app = FastAPI(title="Twiggy Genie API", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="Twiggy Genie API", version="0.6.0", lifespan=lifespan)
 
 INDEX_HTML_PATH = Path(__file__).resolve().parent / "index.html"
+
+# In-memory per-IP sliding-window rate limiter for POST /api/eval/token.
+_eval_rate_lock = threading.Lock()
+_eval_rate_hits: dict[str, deque[float]] = {}
+_EVAL_RATE_WINDOW_SECONDS = 60.0
+
+
+def _get_eval_token_rate_limit() -> int:
+    raw = os.getenv("EVAL_TOKEN_RATE_LIMIT_PER_MIN", "120")
+    try:
+        limit = int(raw)
+    except ValueError:
+        return 120
+    return max(1, limit)
+
+
+def _reset_eval_rate_limiter() -> None:
+    with _eval_rate_lock:
+        _eval_rate_hits.clear()
+
+
+def _check_eval_token_rate_limit(client_ip: str) -> None:
+    limit = _get_eval_token_rate_limit()
+    now = time.monotonic()
+    cutoff = now - _EVAL_RATE_WINDOW_SECONDS
+    with _eval_rate_lock:
+        bucket = _eval_rate_hits.setdefault(client_ip, deque())
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            retry_after = max(1, math.ceil(_EVAL_RATE_WINDOW_SECONDS - (now - bucket[0])))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded for eval token creation.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        bucket.append(now)
 
 
 @app.get("/", include_in_schema=False)
@@ -399,6 +442,19 @@ def login(payload: LoginRequest) -> AuthResponse:
     return AuthResponse(token=raw_token, expires_at=expires_at, user=user)
 
 
+@app.post("/api/auth/logout")
+def logout(
+    authorization: Annotated[str | None, Header()] = None,
+    _current_user: UserProfile = Depends(get_current_user),
+) -> dict[str, str]:
+    """Revoke the current bearer token immediately."""
+    raw_token = extract_bearer_token(authorization)
+    with get_connection() as conn:
+        with conn.transaction():
+            revoke_token(conn, raw_token)
+    return {"status": "logged_out"}
+
+
 @app.get("/api/profile", response_model=UserProfile)
 def get_profile(
     current_user: UserProfile = Depends(get_current_user),
@@ -486,7 +542,14 @@ def update_profile(
 
 
 @app.post("/api/eval/token", response_model=EvalTokenResponse)
-def create_eval_token(payload: EvalTokenRequest) -> EvalTokenResponse:
+def create_eval_token(payload: EvalTokenRequest, request: Request) -> EvalTokenResponse:
+    forwarded = request.headers.get("x-forwarded-for")
+    client_ip = (
+        forwarded.split(",")[0].strip()
+        if forwarded
+        else (request.client.host if request.client else "unknown")
+    )
+    _check_eval_token_rate_limit(client_ip)
     default_lat, default_lng, default_address = CITY_CENTRES[payload.city]
 
     with get_connection() as conn:

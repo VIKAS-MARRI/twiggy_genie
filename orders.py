@@ -15,17 +15,21 @@ Security invariants:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+import anyio
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from psycopg import errors as pg_errors
 from pydantic import BaseModel, ConfigDict, field_validator
+from sse_starlette.sse import EventSourceResponse
 
 from auth import CITY_CENTRES, UserProfile, validate_budget
 from db import get_connection
@@ -35,8 +39,11 @@ from guardrails import (
     check_user_can_verify_allergens,
     get_now,
     is_restaurant_open,
+    merge_effective_allergens,
     to_ist,
 )
+
+TERMINAL_ORDER_STATUSES = frozenset({"DELIVERED", "CANCELLED"})
 
 HIGH_VALUE_THRESHOLD = Decimal("2000.00")
 DEFAULT_DELIVERY_FEE = Decimal("0.00")
@@ -86,10 +93,26 @@ def compute_order_status(
 # --- Models (zero `description` fields anywhere) ---
 
 
+def _validate_extra_allergens(v: Any) -> list[str] | None:
+    if v is None:
+        return None
+    if not isinstance(v, list):
+        raise ValueError("exclude_allergens must be a list of strings")
+    cleaned: list[str] = []
+    for item in v:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("Each item in exclude_allergens must be a non-empty string")
+        if len(item.strip()) > 64:
+            raise ValueError("Each allergen must be 64 characters or fewer")
+        cleaned.append(item.strip())
+    return cleaned
+
+
 class OrderPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     acknowledge_total: Any = None
+    exclude_allergens: list[str] | None = None
 
     @field_validator("acknowledge_total", mode="before")
     @classmethod
@@ -98,11 +121,17 @@ class OrderPreviewRequest(BaseModel):
             return None
         return validate_budget(v)
 
+    @field_validator("exclude_allergens", mode="before")
+    @classmethod
+    def _clean_allergens(cls, v: Any) -> list[str] | None:
+        return _validate_extra_allergens(v)
+
 
 class OrderPlaceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     confirmation_id: str
+    exclude_allergens: list[str] | None = None
 
     @field_validator("confirmation_id", mode="before")
     @classmethod
@@ -110,6 +139,11 @@ class OrderPlaceRequest(BaseModel):
         if not isinstance(v, str) or not v.strip():
             raise ValueError("confirmation_id must be a non-empty string")
         return v.strip()
+
+    @field_validator("exclude_allergens", mode="before")
+    @classmethod
+    def _clean_allergens(cls, v: Any) -> list[str] | None:
+        return _validate_extra_allergens(v)
 
 
 class OrderItemSummary(BaseModel):
@@ -204,9 +238,12 @@ def _validate_and_price_cart_items(
     cart_id: UUID,
     user: UserProfile,
     now: datetime,
+    *,
+    exclude_allergens: list[str] | None = None,
 ) -> tuple[list[OrderItemSummary], Decimal, Decimal, Decimal, int | None, str]:
     """Load cart items, enforce diet/allergen/open guardrails, return exact totals & ETA."""
-    allergen_check = check_user_can_verify_allergens(user.allergens)
+    effective_allergens = merge_effective_allergens(user.allergens, exclude_allergens)
+    allergen_check = check_user_can_verify_allergens(effective_allergens)
     if not allergen_check.allowed:
         raise _error(
             status.HTTP_400_BAD_REQUEST,
@@ -278,7 +315,7 @@ def _validate_and_price_cart_items(
             )
         safety = check_dish_safety(
             user.diet,
-            user.allergens,
+            effective_allergens,
             veg_type,
             jain_friendly,
             list(allergens or []),
@@ -419,13 +456,13 @@ def _acknowledgement_warnings(
     warnings: list[str] = []
     if over_high_value:
         warnings.append(
-            f"Order total ₹{total_amount} exceeds ₹{HIGH_VALUE_THRESHOLD}. "
-            f"Re-run preview with acknowledge_total='{total_amount}' to confirm."
+            f"Order total Rs {total_amount} exceeds Rs {HIGH_VALUE_THRESHOLD}. "
+            "Explicit confirmation from the user is required before placing this order."
         )
     if over_budget and default_budget is not None:
         warnings.append(
-            f"Order total ₹{total_amount} exceeds your default budget of ₹{default_budget}. "
-            f"Re-run preview with acknowledge_total='{total_amount}' to confirm."
+            f"Order total Rs {total_amount} exceeds your default budget of Rs {default_budget}. "
+            "Explicit confirmation from the user is required before placing this order."
         )
     return over_high_value, over_budget, warnings
 
@@ -435,8 +472,18 @@ def preview_order_for_user(
     *,
     now: datetime,
     acknowledge_total: Any = None,
+    exclude_allergens: list[str] | None = None,
 ) -> OrderPreviewResponse:
     """Shared order preview logic enforcing guardrails and exact-total acknowledgement."""
+    if exclude_allergens is not None:
+        try:
+            exclude_allergens = _validate_extra_allergens(exclude_allergens)
+        except ValueError as exc:
+            raise _error(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_exclude_allergens",
+                str(exc),
+            ) from None
     ack_total: Decimal | None = None
     if acknowledge_total is not None:
         try:
@@ -479,7 +526,13 @@ def preview_order_for_user(
                 total_amount,
                 eta_minutes,
                 rest_name,
-            ) = _validate_and_price_cart_items(conn, cart_id, current_user, now)
+            ) = _validate_and_price_cart_items(
+                conn,
+                cart_id,
+                current_user,
+                now,
+                exclude_allergens=exclude_allergens,
+            )
 
             over_high_value, over_budget, warnings = _acknowledgement_warnings(
                 total_amount, current_user.default_budget
@@ -583,8 +636,18 @@ def place_order_for_user(
     *,
     now: datetime,
     speedup: float,
+    exclude_allergens: list[str] | None = None,
 ) -> OrderResponse:
     """Shared atomic order placement requiring a valid, unexpired, single-use confirmation."""
+    if exclude_allergens is not None:
+        try:
+            exclude_allergens = _validate_extra_allergens(exclude_allergens)
+        except ValueError as exc:
+            raise _error(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid_exclude_allergens",
+                str(exc),
+            ) from None
     if not isinstance(confirmation_id, str) or not confirmation_id.strip():
         raise _error(
             status.HTTP_400_BAD_REQUEST,
@@ -682,7 +745,13 @@ def place_order_for_user(
                     total_amount,
                     live_eta,
                     _rest_name,
-                ) = _validate_and_price_cart_items(conn, cart_id, current_user, now_ist)
+                ) = _validate_and_price_cart_items(
+                    conn,
+                    cart_id,
+                    current_user,
+                    now_ist,
+                    exclude_allergens=exclude_allergens,
+                )
 
                 if total_amount != c_total.quantize(Decimal("0.01")):
                     raise _error(
@@ -864,8 +933,12 @@ def register_order_routes(get_current_user_dep: Any) -> APIRouter:
         now: datetime = Depends(get_now),
     ) -> OrderPreviewResponse:
         ack_total = payload.acknowledge_total if payload is not None else None
+        extra_allergens = payload.exclude_allergens if payload is not None else None
         return preview_order_for_user(
-            current_user, now=now, acknowledge_total=ack_total
+            current_user,
+            now=now,
+            acknowledge_total=ack_total,
+            exclude_allergens=extra_allergens,
         )
 
     @router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
@@ -876,7 +949,11 @@ def register_order_routes(get_current_user_dep: Any) -> APIRouter:
         speedup: float = Depends(get_order_speedup),
     ) -> OrderResponse:
         return place_order_for_user(
-            current_user, payload.confirmation_id, now=now, speedup=speedup
+            current_user,
+            payload.confirmation_id,
+            now=now,
+            speedup=speedup,
+            exclude_allergens=payload.exclude_allergens,
         )
 
     @router.get("", response_model=list[OrderResponse])
@@ -897,6 +974,80 @@ def register_order_routes(get_current_user_dep: Any) -> APIRouter:
                     _fetch_order_response(conn, oid, current_user.id, now, speedup)
                     for oid in order_ids
                 ]
+
+    @router.get("/{order_id}/stream")
+    async def stream_order_status(
+        order_id: str,
+        request: Request,
+        current_user: UserProfile = Depends(get_current_user_dep),
+        speedup: float = Depends(get_order_speedup),
+    ) -> EventSourceResponse:
+        """SSE stream pushing live order status transitions until DELIVERED/CANCELLED."""
+        # Validate existence & ownership upfront so unknown/foreign IDs return HTTP 404.
+        initial = await anyio.to_thread.run_sync(
+            lambda: track_order_for_user(
+                current_user, order_id, now=get_now(), speedup=speedup
+            )
+        )
+        raw_interval = os.getenv("ORDER_STREAM_POLL_SECONDS", "5.0")
+        try:
+            poll_interval = max(0.2, min(float(raw_interval), 30.0))
+        except ValueError:
+            poll_interval = 5.0
+        raw_max_secs = os.getenv("ORDER_STREAM_MAX_SECONDS", "180")
+        try:
+            max_seconds = max(1.0, min(float(raw_max_secs), 1800.0))
+        except ValueError:
+            max_seconds = 180.0
+
+        async def _events() -> AsyncIterator[dict[str, str]]:
+            last_status = initial.status
+            yield {
+                "event": "status",
+                "data": initial.model_dump_json(),
+            }
+            if last_status in TERMINAL_ORDER_STATUSES:
+                yield {
+                    "event": "done",
+                    "data": json.dumps({"order_id": str(initial.id), "status": last_status}),
+                }
+                return
+
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + max_seconds
+            while loop.time() < deadline:
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(poll_interval)
+                if await request.is_disconnected():
+                    break
+                try:
+                    current = await anyio.to_thread.run_sync(
+                        lambda: track_order_for_user(
+                            current_user, order_id, now=get_now(), speedup=speedup
+                        )
+                    )
+                except HTTPException:
+                    break
+                if current.status != last_status:
+                    last_status = current.status
+                    yield {
+                        "event": "status",
+                        "data": current.model_dump_json(),
+                    }
+                    if last_status in TERMINAL_ORDER_STATUSES:
+                        yield {
+                            "event": "done",
+                            "data": json.dumps({"order_id": str(current.id), "status": last_status}),
+                        }
+                        return
+
+            yield {
+                "event": "done",
+                "data": json.dumps({"order_id": str(initial.id), "status": last_status, "timeout": True}),
+            }
+
+        return EventSourceResponse(_events())
 
     @router.get("/{order_id}", response_model=OrderResponse)
     def track_order(

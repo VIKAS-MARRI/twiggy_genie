@@ -562,7 +562,7 @@ def test_vague_request_system_prompt_rule_is_general() -> None:
     assert "call `preview_order`" in prompt
     assert "Search at most once" in prompt
     assert "something nice" not in prompt.lower()
-    assert genie.MAX_TOOL_CALLS_PER_TURN == 3
+    assert genie.MAX_TOOL_CALLS_PER_TURN == 6
 
 
 def test_daily_quota_429_skips_retries_and_logs_exhausted_reasons(caplog, monkeypatch) -> None:
@@ -1182,11 +1182,14 @@ def test_cross_provider_fallback_never_repeats_tool_calls(
 def test_tool_cap_after_add_to_cart_auto_previews_and_never_returns_empty(
     live_genie_url: str,
     created_user_ids: list[str],
+    monkeypatch,
 ) -> None:
-    """When 3-tool cap hits right after add_to_cart and model returns '', code runs preview_order."""
+    """When tool cap hits right after add_to_cart and model returns '', code runs preview_order."""
     import mcp_server
     from datetime import datetime
     from guardrails import IST
+
+    monkeypatch.setattr(genie, "MAX_TOOL_CALLS_PER_TURN", 3)
 
     orig_clock = mcp_server._clock_provider
     orig_llm = genie._llm_provider
@@ -1243,3 +1246,129 @@ def test_tool_cap_after_add_to_cart_auto_previews_and_never_returns_empty(
     finally:
         genie._llm_provider = orig_llm
         mcp_server._clock_provider = orig_clock
+
+
+def test_chat_safety_extractor_and_guardrail_mergers() -> None:
+    from guardrails import merge_effective_allergens, merge_effective_diet
+
+    assert genie.extract_chat_safety_constraints("no peanuts please") == (["peanut"], None)
+    assert genie.extract_chat_safety_constraints("without dairy and nut-free") == (
+        ["dairy", "tree_nut"],
+        None,
+    )
+    assert genie.extract_chat_safety_constraints("allergic to soy, gluten free") == (
+        ["gluten", "soy"],
+        None,
+    )
+    assert genie.extract_chat_safety_constraints("no shellfish, no fish") == (
+        ["fish", "shellfish"],
+        None,
+    )
+    assert genie.extract_chat_safety_constraints("bina peanut aur soy se allergy") == (
+        ["peanut", "soy"],
+        None,
+    )
+    assert genie.extract_chat_safety_constraints("I'm vegetarian, make it jain") == ([], "jain")
+    assert genie.extract_chat_safety_constraints("veg only") == ([], "veg")
+    assert genie.extract_chat_safety_constraints("not allergic to peanuts") == ([], None)
+
+    assert merge_effective_allergens(["milk"], ["peanuts", "prawns", "nuts", "fish"]) == [
+        "dairy",
+        "fish",
+        "peanut",
+        "shellfish",
+        "tree_nut",
+    ]
+    assert merge_effective_diet("nonveg", "veg") == "veg"
+    assert merge_effective_diet("veg", "jain") == "jain"
+    assert merge_effective_diet("veg", "nonveg") == "veg"
+    assert merge_effective_diet("jain", "eggetarian") == "jain"
+    assert merge_effective_diet("unknown", "veg") == "unknown"
+
+
+def test_language_detection_and_strict_yes_phrases() -> None:
+    assert genie.is_hinglish_message("order something spicy under 300") is False
+    assert genie.is_hinglish_message("chicken biryani for two") is False
+    assert genie.is_hinglish_message("do it") is False
+    assert genie.is_hinglish_message("Ek veg dosa add karo 400 ke andar") is True
+    assert genie.is_hinglish_message("kuch accha khana batao bhai") is True
+    assert genie.is_hinglish_message("bina peanut") is True
+
+    # Casual / ambiguous phrases must NOT confirm an order.
+    for casual in ("ok", "okay", "sure", "ha", "y", "yes maybe", "yes nahi", "yes?"):
+        assert is_clear_yes(casual) is False, f"Expected False for {casual!r}"
+
+    # Explicit confirmations (English + Hinglish) must pass.
+    for explicit in (
+        "yes",
+        "yep",
+        "yes please",
+        "yes confirm",
+        "yes, confirm the order",
+        "yes place the order",
+        "confirm order",
+        "confirm the order",
+        "place order",
+        "place the order",
+        "go ahead and place the order",
+        "haan",
+        "haanji",
+        "haan order kar do",
+        "order kar do",
+        "order kardo",
+        "confirm kar do",
+    ):
+        assert is_clear_yes(explicit) is True, f"Expected True for {explicit!r}"
+
+
+def test_compact_dish_includes_allergens() -> None:
+    d_with = genie._compact_dish_for_llm(
+        {"id": "D1", "name": "Thai Curry", "price": "250.00", "veg_type": "veg", "allergens": ["peanut"]}
+    )
+    assert d_with["allergens"] == ["peanut"]
+    d_empty = genie._compact_dish_for_llm(
+        {"id": "D2", "name": "Plain Rice", "price": "120.00", "veg_type": "veg", "allergens": []}
+    )
+    assert d_empty["allergens"] == []
+
+
+def test_streaming_sse_parsers_gemini_and_openai() -> None:
+    async def _run():
+        g_sse = (
+            'data: {"candidates":[{"content":{"parts":[{"text":"Hello "}]}}]}\n\n'
+            'data: {"candidates":[{"content":{"parts":[{"text":"world!"}]},"finishReason":"STOP"}],'
+            '"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}\n\n'
+        )
+        g_deltas: list[str] = []
+
+        async def _on_g(d: str) -> None:
+            g_deltas.append(d)
+
+        g_resp = httpx2.Response(200, text=g_sse, headers={"content-type": "text/event-stream"})
+        g_parsed = await genie._consume_gemini_sse(g_resp, "gemini-3.5-flash-lite", on_text_delta=_on_g)
+        assert g_deltas == ["Hello ", "world!"]
+        assert g_parsed.text == "Hello world!"
+        assert g_parsed.total_tokens == 12
+
+        o_sse = (
+            'data: {"choices":[{"delta":{"content":"Hi "}}]}\n\n'
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"search_","arguments":"{\\"q\\":"}}]}}]}\n\n'
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"dosa\\"}"}}]}}]}\n\n'
+            'data: {"usage":{"prompt_tokens":20,"completion_tokens":5,"total_tokens":25}}\n\n'
+            'data: [DONE]\n\n'
+        )
+        o_deltas: list[str] = []
+
+        async def _on_o(d: str) -> None:
+            o_deltas.append(d)
+
+        o_resp = httpx2.Response(200, text=o_sse, headers={"content-type": "text/event-stream"})
+        o_parsed = await genie._consume_openai_sse(o_resp, "openai/gpt-oss-120b", on_text_delta=_on_o)
+        assert o_deltas == ["Hi "]
+        assert o_parsed.text == "Hi"
+        assert len(o_parsed.tool_calls) == 1
+        assert o_parsed.tool_calls[0].name == "search_"
+        assert o_parsed.tool_calls[0].args == {"q": "dosa"}
+        assert o_parsed.total_tokens == 25
+
+    asyncio.run(_run())

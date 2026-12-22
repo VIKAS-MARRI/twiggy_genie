@@ -283,6 +283,23 @@ def authenticate_bearer_token(
     return profile
 
 
+def revoke_token(conn: psycopg.Connection, raw_token: str) -> bool:
+    """Revoke a bearer token by setting revoked_at = now() on its SHA-256 hash."""
+    if not isinstance(raw_token, str) or not raw_token.strip():
+        return False
+    token_digest = hash_token(raw_token.strip())
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE tokens
+            SET revoked_at = now()
+            WHERE token_hash = %s AND revoked_at IS NULL
+            """,
+            (token_digest,),
+        )
+        return cur.rowcount > 0
+
+
 def fetch_user_profile(conn: psycopg.Connection, user_id: UUID) -> UserProfile:
     with conn.cursor() as cur:
         cur.execute(

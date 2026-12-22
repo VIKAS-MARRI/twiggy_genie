@@ -443,3 +443,48 @@ def test_order_lifecycle_tracking_cancel_rules_and_isolation(
     c4 = client.post("/api/orders/preview", json={}, headers=headers_a).json()["confirmation_id"]
     o4_id = client.post("/api/orders", json={"confirmation_id": c4}, headers=headers_a).json()["id"]
     assert client.post(f"/api/orders/{o4_id}/cancel", headers=headers_a).status_code == 200
+
+
+@pytest.mark.integration
+def test_preview_warning_no_acknowledge_total_leak_and_order_sse_stream(
+    created_user_ids: list[str],
+    clock_and_speedup,
+) -> None:
+    token, _ = _eval_user(created_user_ids, diet="veg", city="Bengaluru", budget=200)
+    headers = _auth(token)
+    clock_and_speedup["now"] = datetime(2026, 12, 21, 12, 0, tzinfo=IST)
+    clock_and_speedup["speedup"] = 1.0
+
+    # D0001 is 343 -> over budget (200). 10x = 3430 -> over both budget and 2000.
+    client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 10}, headers=headers)
+    prev = client.post("/api/orders/preview", json={}, headers=headers)
+    assert prev.status_code == 200
+    body = prev.json()
+    assert body["confirmation_id"] is None
+    assert body["requires_acknowledgement"] is True
+    joined_warnings = " ".join(body["warnings"]).lower()
+    assert "acknowledge_total" not in joined_warnings
+    assert "re-run" not in joined_warnings
+    assert "explicit confirmation" in joined_warnings
+
+    # Ack with exact total and place order, then verify SSE /stream on terminal CANCELLED order.
+    prev2 = client.post(
+        "/api/orders/preview",
+        json={"acknowledge_total": body["total_amount"]},
+        headers=headers,
+    ).json()
+    assert prev2["confirmation_id"] is not None
+    order = client.post(
+        "/api/orders",
+        json={"confirmation_id": prev2["confirmation_id"]},
+        headers=headers,
+    ).json()
+    assert client.post(f"/api/orders/{order['id']}/cancel", headers=headers).status_code == 200
+
+    with client.stream("GET", f"/api/orders/{order['id']}/stream", headers=headers) as resp:
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        raw = "".join(resp.iter_text())
+    assert "event: status" in raw
+    assert "CANCELLED" in raw
+    assert "event: done" in raw

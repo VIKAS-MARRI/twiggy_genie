@@ -365,3 +365,41 @@ def test_user_cannot_read_or_modify_another_users_profile(
     assert still_b["diet"] == "jain"
     assert still_b["allergens"] == ["dairy"]
     assert still_b["default_budget"] == "700.00"
+
+
+def test_logout_revokes_token_immediately(created_user_ids: list[str]) -> None:
+    _, data, _ = _signup_user(created_user_ids)
+    headers = _auth_header(data["token"])
+
+    assert client.get("/api/profile", headers=headers).status_code == 200
+    r_out = client.post("/api/auth/logout", headers=headers)
+    assert r_out.status_code == 200
+    assert r_out.json() == {"status": "logged_out"}
+
+    # Revoked token must now return 401 everywhere.
+    assert client.get("/api/profile", headers=headers).status_code == 401
+    assert client.post("/api/auth/logout", headers=headers).status_code == 401
+
+
+def test_eval_token_rate_limit(monkeypatch, created_user_ids: list[str]) -> None:
+    import main
+
+    monkeypatch.setenv("EVAL_TOKEN_RATE_LIMIT_PER_MIN", "2")
+    main._reset_eval_rate_limiter()
+    try:
+        payload = {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500}
+        r1 = client.post("/api/eval/token", json=payload)
+        assert r1.status_code == 200
+        created_user_ids.append(
+            client.get("/api/profile", headers=_auth_header(r1.json()["token"])).json()["id"]
+        )
+        r2 = client.post("/api/eval/token", json=payload)
+        assert r2.status_code == 200
+        created_user_ids.append(
+            client.get("/api/profile", headers=_auth_header(r2.json()["token"])).json()["id"]
+        )
+        r3 = client.post("/api/eval/token", json=payload)
+        assert r3.status_code == 429
+        assert "retry-after" in {k.lower() for k in r3.headers}
+    finally:
+        main._reset_eval_rate_limiter()

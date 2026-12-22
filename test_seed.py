@@ -506,14 +506,15 @@ def test_single_restaurant_cart_and_no_cascade_on_confirmations(
             ),
         )
 
-    # ON DELETE RESTRICT raises RestrictViolation (SQLSTATE 23001) on Postgres.
+    # ON DELETE RESTRICT raises RestrictViolation (23001) on PG 18+ or
+    # ForeignKeyViolation (23503) on earlier PostgreSQL versions.
     # Verify both with cart_items present and with only the confirmation referencing the cart.
-    with pytest.raises(errors.RestrictViolation):
+    with pytest.raises((errors.ForeignKeyViolation, errors.RestrictViolation)):
         with conn.transaction():
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM carts WHERE id = %s", (cart_id,))
 
-    with pytest.raises(errors.RestrictViolation) as exc_info:
+    with pytest.raises((errors.ForeignKeyViolation, errors.RestrictViolation)) as exc_info:
         with conn.transaction():
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM cart_items WHERE cart_id = %s", (cart_id,))

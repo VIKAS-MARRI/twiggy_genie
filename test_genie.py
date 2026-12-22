@@ -512,7 +512,7 @@ def test_error_body_logging_for_400_and_413_redacts_secrets(caplog, monkeypatch)
     provider = genie.OpenAICompatibleProvider(name="groq")
     target = genie.ModelTarget(provider="groq", model="openai/gpt-oss-120b")
     with caplog.at_level(logging.WARNING, logger="twiggy.genie"):
-        with pytest.raises(RuntimeError, match="HTTP 413"):
+        with pytest.raises(RuntimeError, match="http_413"):
             asyncio.run(
                 genie._call_single_target(
                     provider,
@@ -556,15 +556,82 @@ def test_vague_request_system_prompt_rule_is_general() -> None:
     assert "no cuisine, dish, dietary preference" in prompt
     assert "do NOT call search or menu tools" in prompt
     assert "ending with '?'" in prompt
+    assert "search ONCE" in prompt
+    assert "call `add_to_cart`" in prompt
+    assert "call `preview_order`" in prompt
+    assert "Search at most once" in prompt
     assert "something nice" not in prompt.lower()
+    assert genie.MAX_TOOL_CALLS_PER_TURN == 3
+
+
+def test_daily_quota_429_skips_retries_and_logs_exhausted_reasons(caplog, monkeypatch) -> None:
+    import logging
+
+    genie.reset_model_cooldowns()
+    calls: list[str] = []
+
+    def _mock_gemini(req: httpx2.Request) -> httpx2.Response:
+        calls.append(str(req.url))
+        return httpx2.Response(
+            429,
+            text='{"error":{"code":429,"message":"Generate content requests per day limit exceeded on Free Tier"}}',
+        )
+
+    monkeypatch.setenv("GENIE_MODEL_CHAIN", "gemini:gemini-4-hydrogen,gemini:gemini-helium")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyFAKEKEY_UNIT_TEST_000000")
+    monkeypatch.setattr(genie, "_gemini_transport", httpx2.MockTransport(_mock_gemini))
+    sleep_calls: list[float] = []
+
+    async def _fake_sleep(s: float) -> None:
+        sleep_calls.append(s)
+
+    monkeypatch.setattr(genie, "_sleep_fn", _fake_sleep)
+
+    with caplog.at_level(logging.WARNING, logger="twiggy.genie"):
+        with pytest.raises(RuntimeError, match="temporarily busy"):
+            asyncio.run(
+                genie._call_model_chain(
+                    "sys",
+                    [TurnMessage(role="user", text="hi")],
+                    [],
+                    deadline=genie._monotonic_fn() + 30.0,
+                )
+            )
+    # Exactly 1 call per model (zero retries on daily-quota 429) and zero sleeps!
+    assert len(calls) == 2
+    assert sleep_calls == []
+    assert genie.is_model_in_cooldown("gemini:gemini-4-hydrogen")
+    assert genie.is_model_in_cooldown("gemini:gemini-helium")
+    logged = "\n".join(rec.message for rec in caplog.records)
+    assert "genie_llm_daily_quota" in logged
+    assert "retry_skipped=true" in logged
+    assert "genie_llm_chain_exhausted" in logged
+    assert "daily_quota_429" in logged
+
+    # Next call skips both immediately due to cooldown and logs the reason.
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="twiggy.genie"):
+        with pytest.raises(RuntimeError, match="temporarily busy"):
+            asyncio.run(
+                genie._call_model_chain(
+                    "sys",
+                    [TurnMessage(role="user", text="hi again")],
+                    [],
+                    deadline=genie._monotonic_fn() + 30.0,
+                )
+            )
+    assert len(calls) == 2
+    logged2 = "\n".join(rec.message for rec in caplog.records)
+    assert "cooldown(daily_quota" in logged2
+    genie.reset_model_cooldowns()
 
 
 def test_default_chain_order_and_env_override(monkeypatch) -> None:
     monkeypatch.delenv("GENIE_MODEL_CHAIN", raising=False)
     chain = genie.get_genie_model_chain()
     assert [(t.provider, t.model) for t in chain] == [
-        ("gemini", "gemini-3.5-flash-lite"),
         ("groq", "openai/gpt-oss-120b"),
+        ("gemini", "gemini-3.5-flash-lite"),
         ("gemini", "gemini-4-hydrogen"),
         ("gemini", "gemini-helium"),
     ]
@@ -583,7 +650,10 @@ def test_default_chain_order_and_env_override(monkeypatch) -> None:
 def test_chain_fallback_gemini_to_groq_retries_cooldown_and_turn_cap(monkeypatch) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
     monkeypatch.setenv("GROQ_API_KEY", "fake-groq-key")
-    monkeypatch.delenv("GENIE_MODEL_CHAIN", raising=False)
+    monkeypatch.setenv(
+        "GENIE_MODEL_CHAIN",
+        "gemini:gemini-3.5-flash-lite,groq:openai/gpt-oss-120b,gemini:gemini-4-hydrogen,gemini:gemini-helium",
+    )
 
     assert genie.TURN_TIMEOUT_SECONDS == 45.0
     assert genie.MODEL_COOLDOWN_SECONDS == 60.0
@@ -1017,7 +1087,10 @@ def test_cross_provider_fallback_never_repeats_tool_calls(
 ) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
     monkeypatch.setenv("GROQ_API_KEY", "fake-groq-key")
-    monkeypatch.delenv("GENIE_MODEL_CHAIN", raising=False)
+    monkeypatch.setenv(
+        "GENIE_MODEL_CHAIN",
+        "gemini:gemini-3.5-flash-lite,groq:openai/gpt-oss-120b,gemini:gemini-4-hydrogen,gemini:gemini-helium",
+    )
 
     token, _ = _mint_eval(live_genie_url, created_user_ids)
     orig_llm = genie._llm_provider

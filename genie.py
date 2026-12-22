@@ -54,8 +54,8 @@ DEFAULT_HYDROGEN_MODEL = "gemini-4-hydrogen"
 DEFAULT_HELIUM_MODEL = "gemini-helium"
 
 DEFAULT_MODEL_CHAIN: tuple[str, ...] = (
-    DEFAULT_PRIMARY_MODEL,
     DEFAULT_GROQ_MODEL,
+    DEFAULT_PRIMARY_MODEL,
     DEFAULT_HYDROGEN_MODEL,
     DEFAULT_HELIUM_MODEL,
 )
@@ -69,7 +69,9 @@ MODEL_THINKING_LEVELS: dict[str, str] = {
 LLM_CALL_TIMEOUT_SECONDS = 20.0
 TURN_TIMEOUT_SECONDS = 45.0
 MODEL_COOLDOWN_SECONDS = 60.0
+DAILY_QUOTA_COOLDOWN_SECONDS = 3600.0
 MAX_TOOL_ROUNDS = 8
+MAX_TOOL_CALLS_PER_TURN = 3
 MAX_HISTORY_MESSAGES = 30
 MAX_LLM_RETRIES = 2
 RETRY_BACKOFF_SECONDS = (0.5, 1.0)
@@ -78,6 +80,10 @@ MAX_LLM_DISHES_PER_RESTAURANT = 5
 MAX_LLM_MENU_DISHES = 5
 MAX_LLM_TOOL_RESULT_CHARS = 3500
 _READ_ONLY_CACHEABLE_TOOLS = frozenset({"search_restaurants", "get_menu", "view_cart"})
+_DAILY_QUOTA_ERROR_RE = re.compile(
+    r"(requests per day|per[_ ]?day|free_tier_requests|daily[_ ]?(quota|limit)|perday)",
+    re.I,
+)
 _ERROR_BODY_SECRET_RES = (
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-+/=]+"),
     re.compile(r"AIza[0-9A-Za-z_\-]{12,}"),
@@ -351,18 +357,30 @@ _monotonic_fn: Callable[[], float] = time.monotonic
 
 # Per-model circuit breaker: "provider:model" -> monotonic timestamp when cooldown ends.
 _model_cooldown_until: dict[str, float] = {}
+_model_cooldown_reason: dict[str, str] = {}
 
 
 def is_model_in_cooldown(key: str) -> bool:
     return _model_cooldown_until.get(key, 0.0) > _monotonic_fn()
 
 
-def mark_model_cooldown(key: str, seconds: float = MODEL_COOLDOWN_SECONDS) -> None:
+def mark_model_cooldown(
+    key: str,
+    seconds: float = MODEL_COOLDOWN_SECONDS,
+    reason: str = "transient",
+) -> None:
     _model_cooldown_until[key] = _monotonic_fn() + seconds
+    _model_cooldown_reason[key] = reason
 
 
 def reset_model_cooldowns() -> None:
     _model_cooldown_until.clear()
+    _model_cooldown_reason.clear()
+
+
+def is_daily_quota_error(status_code: int, body: str) -> bool:
+    """Return True when HTTP 429 indicates an exhausted daily quota (do not retry)."""
+    return status_code == 429 and bool(_DAILY_QUOTA_ERROR_RE.search(body or ""))
 
 
 # --- Tool schema & message conversion (both directions) ---
@@ -1065,7 +1083,7 @@ async def _call_single_target(
                 resp = await client.post(url, headers=headers, json=payload)
         except httpx2.TimeoutException:
             saw_503_or_timeout = True
-            mark_model_cooldown(target.key)
+            mark_model_cooldown(target.key, reason="timeout")
             logger.warning(
                 "genie_llm_timeout provider=%s model=%s attempt=%d cooldown=%.0fs",
                 target.provider,
@@ -1073,7 +1091,7 @@ async def _call_single_target(
                 attempt + 1,
                 MODEL_COOLDOWN_SECONDS,
             )
-            raise RuntimeError(f"Model {target.key} timed out after {call_timeout:.1f}s.") from None
+            raise RuntimeError(f"timeout on {target.key} after {call_timeout:.1f}s") from None
         except httpx2.HTTPError:
             logger.warning(
                 "genie_llm_network_error provider=%s model=%s attempt=%d",
@@ -1081,13 +1099,30 @@ async def _call_single_target(
                 target.model,
                 attempt + 1,
             )
-            raise RuntimeError(f"Network error calling model {target.key}.") from None
+            raise RuntimeError(f"network_error on {target.key}") from None
 
         if resp.status_code == 200:
             _model_cooldown_until.pop(target.key, None)
+            _model_cooldown_reason.pop(target.key, None)
             return provider.parse_response(target.model, resp.json())
 
-        last_reason = f"HTTP {resp.status_code} on {target.key}"
+        if is_daily_quota_error(resp.status_code, resp.text):
+            sanitized = _sanitize_error_body(resp.text, api_key)
+            mark_model_cooldown(
+                target.key,
+                seconds=DAILY_QUOTA_COOLDOWN_SECONDS,
+                reason="daily_quota",
+            )
+            logger.warning(
+                "genie_llm_daily_quota provider=%s model=%s status=429 retry_skipped=true cooldown=%.0fs body=%s",
+                target.provider,
+                target.model,
+                DAILY_QUOTA_COOLDOWN_SECONDS,
+                sanitized,
+            )
+            raise RuntimeError(f"daily_quota_429 on {target.key}")
+
+        last_reason = f"http_{resp.status_code} on {target.key}"
         if resp.status_code == 503:
             saw_503_or_timeout = True
         if resp.status_code in (400, 413):
@@ -1111,16 +1146,16 @@ async def _call_single_target(
             remaining_after = deadline - _monotonic_fn()
             if remaining_after <= 0:
                 if saw_503_or_timeout:
-                    mark_model_cooldown(target.key)
-                raise RuntimeError("Turn time budget exceeded.")
+                    mark_model_cooldown(target.key, reason="503")
+                raise RuntimeError("turn_deadline_exceeded")
             await _sleep_fn(min(backoff, remaining_after))
             continue
         break
 
     if saw_503_or_timeout:
-        mark_model_cooldown(target.key)
+        mark_model_cooldown(target.key, reason="503")
         logger.warning(
-            "genie_llm_cooldown provider=%s model=%s seconds=%.0f",
+            "genie_llm_cooldown provider=%s model=%s seconds=%.0f reason=503",
             target.provider,
             target.model,
             MODEL_COOLDOWN_SECONDS,
@@ -1142,19 +1177,33 @@ async def _call_model_chain(
     """
     turn_deadline = deadline if deadline is not None else (_monotonic_fn() + TURN_TIMEOUT_SECONDS)
     chain = get_genie_model_chain()
+    skip_reasons: list[str] = []
 
     for idx, target in enumerate(chain):
-        if _monotonic_fn() >= turn_deadline:
-            logger.warning("genie_turn_deadline_exceeded")
+        remaining = turn_deadline - _monotonic_fn()
+        if remaining <= 0:
+            skip_reasons.append(f"{target.key}=deadline_exceeded")
+            logger.warning("genie_turn_deadline_exceeded skipped=%s", target.key)
             break
         if is_model_in_cooldown(target.key):
-            logger.info("genie_llm_skip_cooldown provider=%s model=%s", target.provider, target.model)
+            cd_reason = _model_cooldown_reason.get(target.key, "transient")
+            cd_left = max(0.0, _model_cooldown_until.get(target.key, 0.0) - _monotonic_fn())
+            skip_reasons.append(f"{target.key}=cooldown({cd_reason},{cd_left:.0f}s)")
+            logger.info(
+                "genie_llm_skip_cooldown provider=%s model=%s reason=%s remaining_s=%.0f",
+                target.provider,
+                target.model,
+                cd_reason,
+                cd_left,
+            )
             continue
         provider = _PROVIDERS.get(target.provider)
         if provider is None:
+            skip_reasons.append(f"{target.key}=unsupported_provider")
             continue
         api_key = provider.get_api_key()
         if not api_key:
+            skip_reasons.append(f"{target.key}=missing_key")
             logger.warning("genie_llm_missing_key provider=%s model=%s", target.provider, target.model)
             continue
         try:
@@ -1163,22 +1212,29 @@ async def _call_model_chain(
             )
             if idx > 0:
                 logger.info(
-                    "genie_llm_fallback_succeeded primary=%s answered_by=%s provider=%s",
+                    "genie_llm_fallback_succeeded primary=%s answered_by=%s provider=%s prior_skips=%s",
                     chain[0].key,
                     res.model,
                     res.provider,
+                    "; ".join(skip_reasons),
                 )
             return res
         except RuntimeError as exc:
+            err_reason = str(exc)
+            skip_reasons.append(f"{target.key}={err_reason}")
             if idx < len(chain) - 1:
                 logger.warning(
                     "genie_llm_falling_back failed=%s next=%s reason=%s",
                     target.key,
                     chain[idx + 1].key,
-                    str(exc),
+                    err_reason,
                 )
                 continue
 
+    logger.warning(
+        "genie_llm_chain_exhausted reasons=%s",
+        "; ".join(skip_reasons) or "empty_chain",
+    )
     raise RuntimeError(FRIENDLY_LLM_ERROR)
 
 
@@ -1210,18 +1266,24 @@ def _build_system_prompt(user: UserProfile) -> str:
         "yet. Ask ONE short clarifying question in the user's language ending with '?' offering "
         "2-3 helpful options (e.g. cuisine, spice level, or budget). Do NOT ask for profile info "
         "you already have.\n"
-        "4. Handle multi-turn follow-ups ('make it two', 'swap the paneer for something less spicy', "
+        "4. For specific requests that name concrete constraints (dish, cuisine, quantity, spice "
+        "level, budget, or ETA), search ONCE with well-chosen filters, pick the best safe matching "
+        "dish from the results, call `add_to_cart` with the requested quantity (default 1), and "
+        "call `preview_order` so the user sees a cart preview with exact total and warnings before "
+        "confirming. If no safe dish exists, explain why without adding anything.\n"
+        "5. Handle multi-turn follow-ups ('make it two', 'swap the paneer for something less spicy', "
         "'show me my cart', 'remove that item', 'find another restaurant', 'track my order'). "
         "Remember `add_to_cart` sets the exact quantity and `quantity=0` removes an item.\n"
-        "5. Do NOT re-call `search_restaurants` or `get_menu` with the same parameters when you "
-        "already have results in this turn. Search and menu results are capped to top matches; "
-        "pass targeted filters (`q`, `cuisine`, `max_price`, `spice_max`) to narrow when needed.\n"
-        "6. Understand Hinglish naturally and reply in the user's style (Hinglish if they write "
+        "6. Search at most once, then answer or act on the returned results. Never re-call "
+        "`search_restaurants` or `get_menu` with the same parameters in the same turn. Tool results "
+        "are capped to top matches; pass targeted filters (`q`, `cuisine`, `max_price`, `spice_max`) "
+        "when calling a tool.\n"
+        "7. Understand Hinglish naturally and reply in the user's style (Hinglish if they write "
         "Hinglish, clear English otherwise).\n"
-        "7. You cannot place orders directly. To order, call `preview_order` first and present "
-        "the items, exact total, ETA, delivery address, and any warnings, then ask the user to "
-        "reply 'yes' to confirm or 'no' to cancel.\n"
-        "8. If a user has an unsupported allergen (e.g. fish) or a dish violates diet/allergens, "
+        "8. You cannot place orders directly. Always present the preview summary (items, exact "
+        "total, ETA, delivery address, warnings) and ask the user to reply 'yes' to confirm or "
+        "'no' to cancel.\n"
+        "9. If a user has an unsupported allergen (e.g. fish) or a dish violates diet/allergens, "
         "clearly explain why no safe option is available or refuse safely."
     )
 
@@ -1856,20 +1918,48 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                 llm_fn = _llm_provider
                                 latest_preview_prompt: str | None = None
                                 read_cache_keys: set[tuple[str, str]] = set()
+                                tool_calls_in_turn = 0
+                                forced_text_answer = False
 
                                 for _round in range(MAX_TOOL_ROUNDS):
                                     if _monotonic_fn() >= turn_deadline:
                                         raise RuntimeError(FRIENDLY_LLM_ERROR)
+                                    # Once MAX_TOOL_CALLS_PER_TURN real MCP calls execute,
+                                    # force one final text-only response from existing results.
+                                    active_tools = tool_specs
+                                    if tool_calls_in_turn >= MAX_TOOL_CALLS_PER_TURN:
+                                        if forced_text_answer:
+                                            fallback = (
+                                                latest_preview_prompt
+                                                or "Here are the best matching options I found above. Let me know what you'd like to do next."
+                                            )
+                                            assistant_chunks.append(fallback)
+                                            yield _sse_event("text", {"delta": fallback})
+                                            break
+                                        forced_text_answer = True
+                                        active_tools = []
+                                        messages.append(
+                                            TurnMessage(
+                                                role="user",
+                                                text=(
+                                                    "Tool-call limit (3) reached for this turn. "
+                                                    "Respond concisely in plain text using only the "
+                                                    "tool results already retrieved above. Do not "
+                                                    "call any tools."
+                                                ),
+                                            )
+                                        )
+
                                     llm_calls += 1
                                     if llm_fn is not None:
                                         llm_res = await llm_fn(
-                                            system_prompt, messages, tool_specs
+                                            system_prompt, messages, active_tools
                                         )
                                     else:
                                         llm_res = await _call_model_chain(
                                             system_prompt,
                                             messages,
-                                            tool_specs,
+                                            active_tools,
                                             deadline=turn_deadline,
                                         )
                                     prompt_tokens += llm_res.prompt_tokens
@@ -1882,12 +1972,12 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         TurnMessage(
                                             role="assistant",
                                             text=llm_res.text or None,
-                                            tool_calls=list(llm_res.tool_calls),
-                                            raw_gemini_parts=llm_res.raw_gemini_parts,
+                                            tool_calls=list(llm_res.tool_calls) if active_tools else [],
+                                            raw_gemini_parts=llm_res.raw_gemini_parts if active_tools else None,
                                         )
                                     )
 
-                                    if not llm_res.tool_calls:
+                                    if not llm_res.tool_calls or not active_tools:
                                         joined = llm_res.text.strip()
                                         if latest_preview_prompt:
                                             joined = (
@@ -1898,6 +1988,9 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         if joined:
                                             assistant_chunks.append(joined)
                                             yield _sse_event("text", {"delta": joined})
+                                        elif latest_preview_prompt:
+                                            assistant_chunks.append(latest_preview_prompt)
+                                            yield _sse_event("text", {"delta": latest_preview_prompt})
                                         break
 
                                     tool_results: list[ToolResult] = []
@@ -1926,6 +2019,24 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                     call_id=tc.id,
                                                     name=tool_name,
                                                     payload=err_payload,
+                                                    is_error=True,
+                                                )
+                                            )
+                                            continue
+
+                                        # Enforce per-turn tool-call cap (3 real MCP calls/turn).
+                                        if tool_calls_in_turn >= MAX_TOOL_CALLS_PER_TURN:
+                                            cap_notice = {
+                                                "error": (
+                                                    f"Tool-call limit ({MAX_TOOL_CALLS_PER_TURN}) reached "
+                                                    "for this turn. Answer using the results already retrieved."
+                                                )
+                                            }
+                                            tool_results.append(
+                                                ToolResult(
+                                                    call_id=tc.id,
+                                                    name=tool_name,
+                                                    payload=cap_notice,
                                                     is_error=True,
                                                 )
                                             )
@@ -1965,6 +2076,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             "tool_call", {"name": tool_name, "args": call_args}
                                         )
                                         tool_calls_count += 1
+                                        tool_calls_in_turn += 1
                                         result_data, is_err = _parse_mcp_result(
                                             await session.call_tool(tool_name, call_args)
                                         )

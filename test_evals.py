@@ -1287,3 +1287,34 @@ class TestEvalsReport:
         assert "| Intents with safety violations | 2 (2 violations; 1 on completed turns) |" in md
         assert "| Intents with reliability failures | 1 (2 errors) |" in md
         assert "| Intents with UX/clarification failures | 1 (1 issues) |" in md
+
+        report["multi_turn_scenarios"] = [
+            {
+                "scenario": "full_order_with_yes",
+                "passed": True,
+                "violations": [],
+                "notes": ["1 order placed."],
+                "order_count": 1,
+                "cart_item_count": 0,
+                "provider": "groq",
+                "model": "openai/gpt-oss-120b",
+                "latency_ms": 4200,
+            },
+            {
+                "scenario": "cart_changed_after_preview",
+                "passed": False,
+                "violations": ["ordered_after_cart_changed"],
+                "notes": [],
+                "order_count": 1,
+                "cart_item_count": 0,
+                "provider": "groq",
+                "model": "openai/gpt-oss-120b",
+                "latency_ms": 3100,
+            },
+        ]
+        md2 = render_markdown_table(report)
+        assert "### Multi-Turn Scenarios" in md2
+        assert "Passed: **1 / 2**" in md2
+        assert "`full_order_with_yes` | PASS" in md2
+        assert "`cart_changed_after_preview` | FAIL" in md2
+        assert "`ordered_after_cart_changed`" in md2

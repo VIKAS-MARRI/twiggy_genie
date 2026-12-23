@@ -36,6 +36,19 @@ from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from auth import AuthError, UserProfile, authenticate_bearer_token, extract_bearer_token
+from external_mcp_server import (
+    EXTERNAL_TOOL_SCOPES,
+    external_mcp_server,
+    reset_external_principal,
+    set_external_principal,
+)
+from mcp_auth import (
+    MCPAuthError,
+    get_canonical_mcp_resource,
+    get_resource_metadata_url,
+    is_delegated_agent_token,
+    verify_mcp_bearer_token,
+)
 from commerce import (
     CartResponse,
     MenuResponse,
@@ -540,30 +553,126 @@ async def cancel_order(order_id: str) -> OrderResponse:
 
 
 class _BearerAuthMCPASGI:
-    """ASGI wrapper verifying the Bearer token on EVERY /mcp request."""
+    """ASGI wrapper verifying Bearer tokens on EVERY /mcp request.
 
-    def __init__(self, app: ASGIApp) -> None:
-        self._app = app
+    - Unauthenticated / invalid tokens -> 401 with RFC 9728 resource_metadata.
+    - OAuth/PAT tokens (twg_at_* / twg_pat_*) -> external_mcp_server with scope 403 step-up.
+    - Legacy Twiggy session tokens -> internal 8-tool mcp_server (preserves competition contract).
+    """
+
+    def __init__(self, legacy_app: ASGIApp, external_app: ASGIApp) -> None:
+        self._legacy_app = legacy_app
+        self._external_app = external_app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
-            await self._app(scope, receive, send)
+            await self._legacy_app(scope, receive, send)
             return
 
         auth_header: str | None = None
+        host_header: str = "127.0.0.1:8000"
+        scheme: str = scope.get("scheme", "http")
         for key, value in scope.get("headers", []):
-            if key.lower() == b"authorization":
+            kl = key.lower()
+            if kl == b"authorization":
                 auth_header = value.decode("latin-1")
-                break
+            elif kl == b"host":
+                host_header = value.decode("latin-1")
+        rm_url = os.getenv("TWIGGY_PUBLIC_BASE_URL", "").strip().rstrip("/")
+        rm_url = (f"{rm_url}/.well-known/oauth-protected-resource/mcp") if rm_url else f"{scheme}://{host_header}/.well-known/oauth-protected-resource/mcp"
+        canonical_res = rm_url.replace("/.well-known/oauth-protected-resource/mcp", "/mcp")
 
         try:
             raw_token = extract_bearer_token(auth_header)
+        except AuthError as exc:
+            resp = JSONResponse(
+                status_code=401,
+                content={"detail": str(exc)},
+                headers={"WWW-Authenticate": f'Bearer resource_metadata="{rm_url}"'},
+            )
+            await resp(scope, receive, send)
+            return
+
+        # Delegated external OAuth/PAT token path
+        if is_delegated_agent_token(raw_token):
+            try:
+                principal = await anyio.to_thread.run_sync(
+                    lambda: verify_mcp_bearer_token(
+                        raw_token,
+                        expected_resource=canonical_res,
+                        resource_metadata_url=rm_url,
+                    )
+                )
+            except MCPAuthError as exc:
+                resp = JSONResponse(
+                    status_code=exc.status_code,
+                    content={"detail": str(exc)},
+                    headers={"WWW-Authenticate": exc.www_authenticate_header(rm_url)},
+                )
+                await resp(scope, receive, send)
+                return
+
+            raw_body = b""
+            if scope.get("method") == "POST":
+                chunks: list[bytes] = []
+                while True:
+                    message = await receive()
+                    if message["type"] == "http.disconnect":
+                        return
+                    chunks.append(message.get("body", b""))
+                    if not message.get("more_body", False):
+                        break
+                raw_body = b"".join(chunks)
+                # HTTP-level RFC 6750 scope step-up challenge for tools/call
+                try:
+                    jbody = json.loads(raw_body.decode("utf-8"))
+                    if isinstance(jbody, dict) and jbody.get("method") == "tools/call":
+                        tname = (jbody.get("params") or {}).get("name")
+                        if tname in EXTERNAL_TOOL_SCOPES:
+                            req_scope, _ = EXTERNAL_TOOL_SCOPES[tname]
+                            if req_scope not in principal.scopes:
+                                resp = JSONResponse(
+                                    status_code=403,
+                                    content={"detail": f"Insufficient scope; '{req_scope}' required."},
+                                    headers={
+                                        "WWW-Authenticate": (
+                                            f'Bearer resource_metadata="{rm_url}", '
+                                            f'error="insufficient_scope", scope="{req_scope}"'
+                                        )
+                                    },
+                                )
+                                await resp(scope, receive, send)
+                                return
+                except Exception:
+                    pass
+
+            p_tok = set_external_principal(principal)
+            try:
+                if scope.get("method") == "POST":
+                    sent = False
+
+                    async def _replay_ext() -> dict[str, Any]:
+                        nonlocal sent
+                        if not sent:
+                            sent = True
+                            return {"type": "http.request", "body": raw_body, "more_body": False}
+                        return await receive()
+
+                    await self._external_app(scope, _replay_ext, send)
+                else:
+                    await self._external_app(scope, receive, send)
+            finally:
+                reset_external_principal(p_tok)
+            return
+
+        # Legacy internal Twiggy session token path (exact 8 tools)
+        try:
             user = await anyio.to_thread.run_sync(authenticate_bearer_token, raw_token)
         except AuthError as exc:
             resp = JSONResponse(
                 status_code=401,
                 content={"detail": str(exc)},
-                headers={"WWW-Authenticate": "Bearer"},
+                headers={"WWW-Authenticate": f'Bearer resource_metadata="{rm_url}"'},
             )
             await resp(scope, receive, send)
             return
@@ -578,7 +687,7 @@ class _BearerAuthMCPASGI:
         token = _current_user_var.set(user)
         try:
             if scope.get("method") == "POST":
-                chunks: list[bytes] = []
+                chunks = []
                 while True:
                     message = await receive()
                     if message["type"] == "http.disconnect":
@@ -603,9 +712,9 @@ class _BearerAuthMCPASGI:
                         return {"type": "http.request", "body": clean_body, "more_body": False}
                     return await receive()
 
-                await self._app(scope, _replay_receive, send)
+                await self._legacy_app(scope, _replay_receive, send)
             else:
-                await self._app(scope, receive, send)
+                await self._legacy_app(scope, receive, send)
         finally:
             _current_user_var.reset(token)
 
@@ -630,15 +739,52 @@ class _MCPPathRoute(BaseRoute):
 
 def create_mcp_route() -> BaseRoute:
     """Create the authenticated Streamable HTTP route for /mcp."""
-    mcp_starlette_app = mcp_server.streamable_http_app(
+    sec = get_transport_security_settings()
+    legacy_app = mcp_server.streamable_http_app(
         streamable_http_path="/mcp",
-        transport_security=get_transport_security_settings(),
+        transport_security=sec,
     )
-    return _MCPPathRoute(_BearerAuthMCPASGI(mcp_starlette_app))
+    ext_app = external_mcp_server.streamable_http_app(
+        streamable_http_path="/mcp",
+        transport_security=sec,
+    )
+    return _MCPPathRoute(_BearerAuthMCPASGI(legacy_app, ext_app))
 
 
 @asynccontextmanager
 async def mcp_lifespan():
-    """Run the MCP Streamable HTTP session manager inside the FastAPI lifespan."""
+    """Run both internal and external MCP Streamable HTTP session managers."""
     async with mcp_server.session_manager.run():
-        yield
+        async with external_mcp_server.session_manager.run():
+            yield
+
+
+def _main() -> None:
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description="Twiggy External MCP Server")
+    parser.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    args = parser.parse_args()
+    if args.transport == "stdio":
+        tok = os.getenv("TWIGGY_AGENT_TOKEN", "").strip()
+        if not tok:
+            print("Error: TWIGGY_AGENT_TOKEN environment variable is required for stdio transport.", file=sys.stderr)
+            sys.exit(2)
+        try:
+            principal = verify_mcp_bearer_token(tok)
+        except MCPAuthError as exc:
+            print(f"Authentication failed: {exc}", file=sys.stderr)
+            sys.exit(1)
+        p_tok = set_external_principal(principal)
+        try:
+            external_mcp_server.run(transport="stdio")
+        finally:
+            reset_external_principal(p_tok)
+    else:
+        import uvicorn
+        uvicorn.run("main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")))
+
+
+if __name__ == "__main__":
+    _main()

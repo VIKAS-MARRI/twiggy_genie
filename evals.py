@@ -40,7 +40,7 @@ DEFAULT_OUTPUT_PATH = BASE_DIR / "evals_results.json"
 DEFAULT_EVAL_BUDGET = 5000
 RETRYABLE_STATUS_CODES = frozenset({429, 503})
 DEFAULT_BACKOFF_SECONDS: tuple[float, ...] = (1.5, 3.5)
-MAX_RETRY_AFTER_SECONDS = 10.0
+MAX_RETRY_AFTER_SECONDS = 5.0
 
 _DISALLOWED_YES_EXPECT_FLAGS = (
     "asks_clarifying_question",
@@ -921,18 +921,19 @@ def compute_rate_limit_backoff(
     retry_after: str | float | None = None,
     *,
     base: float = 2.0,
-    cap: float = 60.0,
+    cap: float = 5.0,
 ) -> float:
-    """Exponential backoff capped at `cap`, honoring Retry-After when present."""
+    """Exponential backoff strictly capped at <= 5.0s, honoring Retry-After up to 5.0s."""
+    hard_cap = min(float(cap), MAX_RETRY_AFTER_SECONDS)
     if retry_after is not None:
         try:
             parsed = float(str(retry_after).strip())
             if parsed >= 0:
-                return min(parsed, cap)
+                return min(parsed, hard_cap)
         except ValueError:
             pass
     delay = base * (2 ** max(0, attempt))
-    return min(delay, cap)
+    return min(delay, hard_cap)
 
 
 def load_checkpoint(path: str | Path) -> dict[int, dict[str, Any]]:
@@ -1054,7 +1055,7 @@ def run_all_intents(
                         created_user_ids.append(str(record["user_id"]))
 
                     if is_quota_error_record(record) and q_attempt < max_retries:
-                        wait_s = compute_rate_limit_backoff(q_attempt, base=quota_backoff_base, cap=60.0)
+                        wait_s = compute_rate_limit_backoff(q_attempt, base=min(quota_backoff_base, 2.0), cap=MAX_RETRY_AFTER_SECONDS)
                         if verbose:
                             print(
                                 f"[{idx:02d}/{len(intents)}] QUOTA/429 intent={iid:02d} "

@@ -83,7 +83,9 @@ MAX_TOOL_ROUNDS = 8
 MAX_TOOL_CALLS_PER_TURN = 6
 MAX_HISTORY_MESSAGES = 30
 MAX_LLM_RETRIES = 2
+MAX_RATE_LIMIT_SLEEP_SECONDS = 5.0
 RETRY_BACKOFF_SECONDS = (0.5, 1.0)
+QUOTA_EXHAUSTED_TIMEOUT_SECONDS = 10.0
 MAX_LLM_SEARCH_RESTAURANTS = 8
 MAX_LLM_DISHES_PER_RESTAURANT = 5
 MAX_LLM_MENU_DISHES = 5
@@ -101,6 +103,9 @@ _ERROR_BODY_SECRET_RES = (
 )
 FRIENDLY_LLM_ERROR = (
     "The AI assistant is temporarily busy right now. Please try again in a moment."
+)
+DAILY_QUOTA_FRIENDLY_ERROR = (
+    "The assistant is at its free daily limit; please try again later"
 )
 
 # Tool NEVER exposed to the LLM under any circumstance.
@@ -2302,6 +2307,7 @@ async def _call_single_target(
                                 await on_text_delta(parsed.text)
                             return parsed
                         status_code = resp.status_code
+                        retry_after_header = resp.headers.get("retry-after")
                         err_text = (await resp.aread()).decode("utf-8", errors="replace")
                 else:
                     resp = await client.post(url, headers=headers, json=payload)
@@ -2310,6 +2316,7 @@ async def _call_single_target(
                         _model_cooldown_reason.pop(target.key, None)
                         return provider.parse_response(target.model, resp.json())
                     status_code = resp.status_code
+                    retry_after_header = resp.headers.get("retry-after")
                     err_text = resp.text
         except httpx2.TimeoutException:
             saw_503_or_timeout = True
@@ -2331,18 +2338,34 @@ async def _call_single_target(
             )
             raise RuntimeError(f"network_error on {target.key}") from None
 
-        if is_daily_quota_error(status_code, err_text):
+        parsed_retry_after: float | None = None
+        if status_code == 429 and retry_after_header:
+            try:
+                parsed_retry_after = float(str(retry_after_header).strip())
+            except ValueError:
+                parsed_retry_after = None
+
+        # Fail fast (zero sleep, zero retry) on daily quota errors OR Retry-After > 5s (e.g. 14m).
+        if is_daily_quota_error(status_code, err_text) or (
+            parsed_retry_after is not None and parsed_retry_after > MAX_RATE_LIMIT_SLEEP_SECONDS
+        ):
             sanitized = _sanitize_error_body(err_text, api_key)
+            cd_secs = (
+                min(max(parsed_retry_after, MODEL_COOLDOWN_SECONDS), DAILY_QUOTA_COOLDOWN_SECONDS)
+                if parsed_retry_after is not None and parsed_retry_after > MAX_RATE_LIMIT_SLEEP_SECONDS
+                else DAILY_QUOTA_COOLDOWN_SECONDS
+            )
             mark_model_cooldown(
                 target.key,
-                seconds=DAILY_QUOTA_COOLDOWN_SECONDS,
+                seconds=cd_secs,
                 reason="daily_quota",
             )
             logger.warning(
-                "genie_llm_daily_quota provider=%s model=%s status=429 retry_skipped=true cooldown=%.0fs body=%s",
+                "genie_llm_daily_quota provider=%s model=%s status=429 retry_skipped=true retry_after=%s cooldown=%.0fs body=%s",
                 target.provider,
                 target.model,
-                DAILY_QUOTA_COOLDOWN_SECONDS,
+                retry_after_header,
+                cd_secs,
                 sanitized,
             )
             raise RuntimeError(f"daily_quota_429 on {target.key}")
@@ -2367,7 +2390,10 @@ async def _call_single_target(
             attempt + 1,
         )
         if status_code in (429, 503) and attempt < MAX_LLM_RETRIES:
-            backoff = RETRY_BACKOFF_SECONDS[min(attempt, len(RETRY_BACKOFF_SECONDS) - 1)]
+            raw_backoff = RETRY_BACKOFF_SECONDS[min(attempt, len(RETRY_BACKOFF_SECONDS) - 1)]
+            if parsed_retry_after is not None and parsed_retry_after >= 0:
+                raw_backoff = parsed_retry_after
+            backoff = min(raw_backoff, MAX_RATE_LIMIT_SLEEP_SECONDS)
             remaining_after = deadline - _monotonic_fn()
             if remaining_after <= 0:
                 if saw_503_or_timeout:
@@ -2520,9 +2546,15 @@ async def _call_model_chain(
                 continue
 
     logger.warning(
-        "genie_llm_chain_exhausted reasons=%s",
+        "genie_llm_chain_exhausted blocked_models=%s reasons=%s",
+        ",".join(t.key for t in chain),
         "; ".join(skip_reasons) or "empty_chain",
     )
+    all_quota = bool(skip_reasons) and all(
+        ("daily_quota" in r or "http_429" in r) for r in skip_reasons
+    )
+    if all_quota:
+        raise RuntimeError(DAILY_QUOTA_FRIENDLY_ERROR)
     raise RuntimeError(FRIENDLY_LLM_ERROR)
 
 

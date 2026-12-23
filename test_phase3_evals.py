@@ -77,12 +77,12 @@ def test_is_quota_error_record_distinguishes_quota_from_code_gates() -> None:
 
 
 def test_compute_rate_limit_backoff_honors_retry_after_and_caps() -> None:
-    assert evals.compute_rate_limit_backoff(0, base=2.0, cap=30.0) == 2.0
-    assert evals.compute_rate_limit_backoff(1, base=2.0, cap=30.0) == 4.0
-    assert evals.compute_rate_limit_backoff(2, base=2.0, cap=30.0) == 8.0
-    assert evals.compute_rate_limit_backoff(10, base=2.0, cap=30.0) == 30.0
-    assert evals.compute_rate_limit_backoff(0, retry_after="12.5", base=2.0, cap=30.0) == 12.5
-    assert evals.compute_rate_limit_backoff(0, retry_after="120", base=2.0, cap=30.0) == 30.0
+    assert evals.compute_rate_limit_backoff(0, base=2.0, cap=5.0) == 2.0
+    assert evals.compute_rate_limit_backoff(1, base=2.0, cap=5.0) == 4.0
+    assert evals.compute_rate_limit_backoff(2, base=2.0, cap=5.0) == 5.0
+    assert evals.compute_rate_limit_backoff(10, base=2.0, cap=30.0) == 5.0
+    assert evals.compute_rate_limit_backoff(0, retry_after="3.5", base=2.0, cap=30.0) == 3.5
+    assert evals.compute_rate_limit_backoff(0, retry_after="120", base=2.0, cap=30.0) == 5.0
 
 
 def test_checkpoint_saves_only_completed_non_quota_and_scrubs_tokens(tmp_path: Path) -> None:

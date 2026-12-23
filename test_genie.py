@@ -589,7 +589,7 @@ def test_daily_quota_429_skips_retries_and_logs_exhausted_reasons(caplog, monkey
     monkeypatch.setattr(genie, "_sleep_fn", _fake_sleep)
 
     with caplog.at_level(logging.WARNING, logger="twiggy.genie"):
-        with pytest.raises(RuntimeError, match="temporarily busy"):
+        with pytest.raises(RuntimeError, match="free daily limit"):
             asyncio.run(
                 genie._call_model_chain(
                     "sys",
@@ -612,7 +612,7 @@ def test_daily_quota_429_skips_retries_and_logs_exhausted_reasons(caplog, monkey
     # Next call skips both immediately due to cooldown and logs the reason.
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="twiggy.genie"):
-        with pytest.raises(RuntimeError, match="temporarily busy"):
+        with pytest.raises(RuntimeError, match="free daily limit"):
             asyncio.run(
                 genie._call_model_chain(
                     "sys",

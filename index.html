@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -33,9 +34,14 @@
       --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     }
 
-    *, *::before, *::after { box-sizing: border-box; }
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
 
-    html, body {
+    html,
+    body {
       margin: 0;
       padding: 0;
       background: var(--bg);
@@ -47,8 +53,18 @@
       min-height: 100vh;
     }
 
-    button, input, select, textarea { font: inherit; color: inherit; }
-    a { color: inherit; text-decoration: none; }
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      color: inherit;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
 
     button:focus-visible,
     input:focus-visible,
@@ -60,7 +76,10 @@
       outline-offset: 2px;
     }
 
-    .hidden { display: none !important; }
+    .hidden {
+      display: none !important;
+    }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -88,6 +107,7 @@
       padding: 4px 2px;
       flex-shrink: 0;
     }
+
     .wordmark-mark {
       width: 34px;
       height: 34px;
@@ -99,8 +119,14 @@
       box-shadow: 0 4px 12px rgba(232, 90, 25, 0.28);
       flex-shrink: 0;
     }
-    .wordmark-text { color: var(--text); }
-    .wordmark-dot { color: var(--accent); }
+
+    .wordmark-text {
+      color: var(--text);
+    }
+
+    .wordmark-dot {
+      color: var(--accent);
+    }
 
     /* Buttons & Badges */
     .btn {
@@ -117,21 +143,80 @@
       transition: background 0.14s, border-color 0.14s, transform 0.08s, box-shadow 0.14s;
       white-space: nowrap;
     }
-    .btn:active:not(:disabled) { transform: translateY(1px); }
-    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-    .btn-primary { background: var(--accent); color: #fff; }
-    .btn-primary:hover:not(:disabled) { background: var(--accent-dark); }
-    .btn-secondary { background: var(--surface); border-color: var(--border); color: var(--text); }
-    .btn-secondary:hover:not(:disabled) { background: var(--surface-muted); border-color: var(--border-strong); }
-    .btn-ghost { background: transparent; color: var(--muted); }
-    .btn-ghost:hover:not(:disabled) { background: var(--surface-muted); color: var(--text); }
-    .btn-yes { background: var(--green); color: #fff; }
-    .btn-yes:hover:not(:disabled) { background: #166534; }
-    .btn-no { background: var(--surface); border-color: var(--red); color: var(--red); }
-    .btn-no:hover:not(:disabled) { background: var(--red-soft); }
-    .btn-sm { padding: 6px 11px; font-size: 13px; border-radius: 8px; }
-    .btn-xs { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
-    .btn-full { width: 100%; }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-dark);
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--text);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--surface-muted);
+      border-color: var(--border-strong);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      color: var(--muted);
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--surface-muted);
+      color: var(--text);
+    }
+
+    .btn-yes {
+      background: var(--green);
+      color: #fff;
+    }
+
+    .btn-yes:hover:not(:disabled) {
+      background: #166534;
+    }
+
+    .btn-no {
+      background: var(--surface);
+      border-color: var(--red);
+      color: var(--red);
+    }
+
+    .btn-no:hover:not(:disabled) {
+      background: var(--red-soft);
+    }
+
+    .btn-sm {
+      padding: 6px 11px;
+      font-size: 13px;
+      border-radius: 8px;
+    }
+
+    .btn-xs {
+      padding: 4px 9px;
+      font-size: 12px;
+      border-radius: 7px;
+    }
+
+    .btn-full {
+      width: 100%;
+    }
 
     .badge {
       display: inline-flex;
@@ -146,6 +231,7 @@
       color: var(--muted);
       white-space: nowrap;
     }
+
     .badge-ai {
       background: linear-gradient(135deg, #e85a19, #b91c1c);
       color: #fff;
@@ -153,10 +239,26 @@
       padding: 1px 6px;
       letter-spacing: 0.04em;
     }
-    .badge-open { background: var(--green-soft); color: var(--green); }
-    .badge-closed { background: var(--red-soft); color: var(--red); }
-    .badge-accent { background: var(--accent-soft); color: var(--accent-dark); }
-    .badge-amber { background: var(--amber-soft); color: var(--amber); }
+
+    .badge-open {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .badge-closed {
+      background: var(--red-soft);
+      color: var(--red);
+    }
+
+    .badge-accent {
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+    }
+
+    .badge-amber {
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
 
     .banner {
       padding: 10px 12px;
@@ -165,14 +267,36 @@
       font-weight: 500;
       margin-bottom: 10px;
     }
-    .banner-error { background: var(--red-soft); color: var(--red); border: 1px solid #fecaca; }
-    .banner-success { background: var(--green-soft); color: var(--green); border: 1px solid #bbf7d0; }
-    .banner-warn { background: var(--amber-soft); color: var(--amber); border: 1px solid #fde68a; }
 
-    .muted-note { font-size: 13px; color: var(--muted); margin: 0; }
+    .banner-error {
+      background: var(--red-soft);
+      color: var(--red);
+      border: 1px solid #fecaca;
+    }
+
+    .banner-success {
+      background: var(--green-soft);
+      color: var(--green);
+      border: 1px solid #bbf7d0;
+    }
+
+    .banner-warn {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border: 1px solid #fde68a;
+    }
+
+    .muted-note {
+      font-size: 13px;
+      color: var(--muted);
+      margin: 0;
+    }
 
     /* Forms */
-    .field { margin-bottom: 12px; }
+    .field {
+      margin-bottom: 12px;
+    }
+
     .field label {
       display: block;
       font-size: 12.5px;
@@ -180,7 +304,10 @@
       color: var(--muted);
       margin-bottom: 5px;
     }
-    .field input, .field select, .field textarea {
+
+    .field input,
+    .field select,
+    .field textarea {
       width: 100%;
       padding: 9px 11px;
       border: 1px solid var(--border);
@@ -188,12 +315,20 @@
       background: var(--surface);
       font-size: 14px;
     }
-    .field input:focus, .field select:focus, .field textarea:focus {
+
+    .field input:focus,
+    .field select:focus,
+    .field textarea:focus {
       outline: none;
       border-color: var(--accent);
       box-shadow: 0 0 0 3px var(--accent-ring);
     }
-    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+    .field-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
 
     /* Landing / Logged-out view */
     .landing-shell {
@@ -201,6 +336,7 @@
       display: flex;
       flex-direction: column;
     }
+
     .landing-nav {
       position: sticky;
       top: 0;
@@ -214,7 +350,12 @@
       justify-content: space-between;
       gap: 12px;
     }
-    .landing-nav-actions { display: flex; gap: 8px; align-items: center; }
+
+    .landing-nav-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
 
     .landing-hero {
       max-width: 1160px;
@@ -226,6 +367,7 @@
       gap: 28px;
       align-items: center;
     }
+
     .hero-eyebrow {
       display: inline-flex;
       align-items: center;
@@ -238,6 +380,7 @@
       font-weight: 700;
       margin-bottom: 12px;
     }
+
     .hero-title {
       font-size: clamp(30px, 4.4vw, 46px);
       line-height: 1.08;
@@ -245,13 +388,18 @@
       margin: 0 0 12px;
       font-weight: 800;
     }
-    .hero-title span { color: var(--accent); }
+
+    .hero-title span {
+      color: var(--accent);
+    }
+
     .hero-sub {
       color: var(--muted);
       font-size: 16px;
       margin: 0 0 22px;
       max-width: 540px;
     }
+
     .hero-search-bar {
       display: flex;
       flex-wrap: wrap;
@@ -262,6 +410,7 @@
       border: 1px solid var(--border);
       box-shadow: var(--shadow-sm);
     }
+
     .hero-search-bar select,
     .hero-search-bar input {
       border: 1px solid var(--border);
@@ -270,8 +419,15 @@
       background: var(--bg);
       font-size: 14px;
     }
-    .hero-search-bar select { min-width: 140px; }
-    .hero-search-bar input { flex: 1 1 200px; min-width: 160px; }
+
+    .hero-search-bar select {
+      min-width: 140px;
+    }
+
+    .hero-search-bar input {
+      flex: 1 1 200px;
+      min-width: 160px;
+    }
 
     .hero-art {
       background: linear-gradient(145deg, #fff3e8 0%, #ffe0c7 55%, #ffd2b3 100%);
@@ -286,12 +442,14 @@
       gap: 14px;
       box-shadow: var(--shadow-sm);
     }
+
     .hero-art-badges {
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
       gap: 8px;
     }
+
     .hero-pill {
       background: rgba(255, 255, 255, 0.9);
       border: 1px solid rgba(232, 90, 25, 0.16);
@@ -311,6 +469,7 @@
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 14px;
     }
+
     .feature-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -318,6 +477,7 @@
       padding: 18px;
       box-shadow: var(--shadow-sm);
     }
+
     .feature-icon {
       width: 40px;
       height: 40px;
@@ -328,8 +488,17 @@
       font-size: 20px;
       margin-bottom: 10px;
     }
-    .feature-card h3 { margin: 0 0 5px; font-size: 16px; }
-    .feature-card p { margin: 0; color: var(--muted); font-size: 13.5px; }
+
+    .feature-card h3 {
+      margin: 0 0 5px;
+      font-size: 16px;
+    }
+
+    .feature-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
 
     .landing-auth-section {
       max-width: 1160px;
@@ -339,6 +508,7 @@
       display: flex;
       justify-content: center;
     }
+
     .auth-card {
       width: 100%;
       max-width: 460px;
@@ -348,6 +518,7 @@
       box-shadow: var(--shadow);
       padding: 24px;
     }
+
     .auth-tabs {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -357,6 +528,7 @@
       border-radius: var(--radius-sm);
       margin-bottom: 16px;
     }
+
     .auth-tab {
       border: none;
       background: transparent;
@@ -367,6 +539,7 @@
       color: var(--muted);
       cursor: pointer;
     }
+
     .auth-tab.active {
       background: var(--surface);
       color: var(--text);
@@ -379,6 +552,7 @@
       display: flex;
       flex-direction: column;
     }
+
     .topbar {
       position: sticky;
       top: 0;
@@ -391,6 +565,7 @@
       gap: 12px;
       flex-wrap: nowrap;
     }
+
     .loc-btn {
       display: inline-flex;
       align-items: center;
@@ -405,14 +580,25 @@
       flex-shrink: 1;
       min-width: 0;
     }
-    .loc-btn:hover { border-color: var(--accent); }
+
+    .loc-btn:hover {
+      border-color: var(--accent);
+    }
+
     .loc-text {
       display: flex;
       flex-direction: column;
       min-width: 0;
       line-height: 1.2;
     }
-    .loc-city { font-size: 12.5px; font-weight: 700; color: var(--text); white-space: nowrap; }
+
+    .loc-city {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
     .loc-addr {
       font-size: 11px;
       color: var(--muted);
@@ -432,11 +618,13 @@
       border-radius: var(--radius-pill);
       padding: 2px 4px 2px 12px;
     }
+
     .top-search:focus-within {
       border-color: var(--accent);
       box-shadow: 0 0 0 3px var(--accent-ring);
       background: var(--surface);
     }
+
     .top-search input {
       border: none;
       background: transparent;
@@ -445,7 +633,10 @@
       font-size: 13.5px;
       min-width: 0;
     }
-    .top-search input:focus { outline: none; }
+
+    .top-search input:focus {
+      outline: none;
+    }
 
     .nav-tabs {
       display: flex;
@@ -454,6 +645,7 @@
       margin-left: auto;
       flex-shrink: 0;
     }
+
     .nav-tab {
       display: inline-flex;
       align-items: center;
@@ -468,13 +660,23 @@
       cursor: pointer;
       white-space: nowrap;
     }
-    .nav-tab:hover { background: var(--surface-muted); color: var(--text); }
-    .nav-tab.active { background: var(--ink-dark); color: #fff; }
+
+    .nav-tab:hover {
+      background: var(--surface-muted);
+      color: var(--text);
+    }
+
+    .nav-tab.active {
+      background: var(--ink-dark);
+      color: #fff;
+    }
+
     .nav-tab-genie {
       background: var(--accent-soft);
       color: var(--accent-dark);
       border-color: #f8ccb4;
     }
+
     .nav-tab-genie.active {
       background: linear-gradient(135deg, #e85a19, #b91c1c);
       color: #fff;
@@ -487,6 +689,7 @@
       gap: 8px;
       flex-shrink: 0;
     }
+
     .cart-trigger {
       display: inline-flex;
       align-items: center;
@@ -499,7 +702,12 @@
       font-size: 13px;
       cursor: pointer;
     }
-    .cart-trigger:hover { border-color: var(--accent); background: var(--surface-warm); }
+
+    .cart-trigger:hover {
+      border-color: var(--accent);
+      background: var(--surface-warm);
+    }
+
     .cart-count-pill {
       min-width: 20px;
       height: 20px;
@@ -514,7 +722,10 @@
       justify-content: center;
     }
 
-    .profile-menu-wrap { position: relative; }
+    .profile-menu-wrap {
+      position: relative;
+    }
+
     .profile-dropdown {
       position: absolute;
       right: 0;
@@ -527,6 +738,7 @@
       padding: 6px;
       z-index: 60;
     }
+
     .profile-dropdown-head {
       padding: 8px 10px;
       border-bottom: 1px solid var(--border);
@@ -534,7 +746,14 @@
       font-size: 12px;
       color: var(--muted);
     }
-    .profile-dropdown-head strong { display: block; color: var(--text); font-size: 13px; word-break: break-all; }
+
+    .profile-dropdown-head strong {
+      display: block;
+      color: var(--text);
+      font-size: 13px;
+      word-break: break-all;
+    }
+
     .profile-dropdown button {
       width: 100%;
       text-align: left;
@@ -546,7 +765,10 @@
       font-weight: 500;
       cursor: pointer;
     }
-    .profile-dropdown button:hover { background: var(--surface-muted); }
+
+    .profile-dropdown button:hover {
+      background: var(--surface-muted);
+    }
 
     /* Mobile bottom nav */
     .mobile-bottom-nav {
@@ -562,6 +784,7 @@
       grid-template-columns: repeat(5, 1fr);
       gap: 2px;
     }
+
     .mobile-tab {
       border: none;
       background: transparent;
@@ -576,7 +799,11 @@
       gap: 2px;
       cursor: pointer;
     }
-    .mobile-tab.active { color: var(--accent-dark); background: var(--accent-soft); }
+
+    .mobile-tab.active {
+      color: var(--accent-dark);
+      background: var(--accent-soft);
+    }
 
     /* Main Content Container */
     .route-view {
@@ -596,12 +823,18 @@
       flex-wrap: wrap;
       margin-bottom: 14px;
     }
+
     .food-hero-strip h1 {
       margin: 0;
       font-size: clamp(22px, 3vw, 28px);
       letter-spacing: -0.02em;
     }
-    .food-hero-strip p { margin: 2px 0 0; font-size: 13.5px; color: var(--muted); }
+
+    .food-hero-strip p {
+      margin: 2px 0 0;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
 
     .genie-banner {
       background: linear-gradient(125deg, #211a16 0%, #3b2217 55%, #7c2d12 100%);
@@ -616,12 +849,19 @@
       margin-bottom: 18px;
       box-shadow: var(--shadow-sm);
     }
+
     .genie-banner h2 {
       margin: 4px 0 4px;
       font-size: 20px;
       letter-spacing: -0.015em;
     }
-    .genie-banner p { margin: 0; font-size: 13.5px; color: #f5dfd3; max-width: 560px; }
+
+    .genie-banner p {
+      margin: 0;
+      font-size: 13.5px;
+      color: #f5dfd3;
+      max-width: 560px;
+    }
 
     .cuisine-chips {
       display: flex;
@@ -631,6 +871,7 @@
       margin-bottom: 8px;
       scrollbar-width: thin;
     }
+
     .cuisine-chip {
       display: inline-flex;
       align-items: center;
@@ -646,8 +887,17 @@
       white-space: nowrap;
       transition: all 0.14s;
     }
-    .cuisine-chip:hover { border-color: var(--accent); background: var(--surface-warm); }
-    .cuisine-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+    .cuisine-chip:hover {
+      border-color: var(--accent);
+      background: var(--surface-warm);
+    }
+
+    .cuisine-chip.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
 
     .filter-row {
       display: flex;
@@ -656,6 +906,7 @@
       gap: 8px;
       margin-bottom: 16px;
     }
+
     .filter-select {
       padding: 7px 10px;
       border: 1px solid var(--border);
@@ -665,6 +916,7 @@
       font-weight: 500;
       cursor: pointer;
     }
+
     .filter-toggle {
       display: inline-flex;
       align-items: center;
@@ -677,6 +929,7 @@
       color: var(--muted);
       cursor: pointer;
     }
+
     .results-meta {
       margin-left: auto;
       font-size: 12.5px;
@@ -688,6 +941,7 @@
       grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
       gap: 16px;
     }
+
     .rest-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -701,16 +955,19 @@
       transition: transform 0.14s, box-shadow 0.14s, border-color 0.14s;
       box-shadow: var(--shadow-sm);
     }
+
     .rest-card:hover:not(.closed) {
       transform: translateY(-2px);
       box-shadow: var(--shadow);
       border-color: var(--border-strong);
     }
+
     .rest-card.closed {
       opacity: 0.62;
       filter: grayscale(0.65);
       cursor: not-allowed;
     }
+
     .rest-tile {
       height: 112px;
       display: flex;
@@ -720,11 +977,27 @@
       position: relative;
       background: linear-gradient(135deg, #ffe7d1, #ffd0ad);
     }
-    .rest-tile[data-tone="1"] { background: linear-gradient(135deg, #fde68a, #fdba74); }
-    .rest-tile[data-tone="2"] { background: linear-gradient(135deg, #d1fae5, #a7f3d0); }
-    .rest-tile[data-tone="3"] { background: linear-gradient(135deg, #e0e7ff, #c7d2fe); }
-    .rest-tile[data-tone="4"] { background: linear-gradient(135deg, #ffe4e6, #fecdd3); }
-    .rest-tile[data-tone="5"] { background: linear-gradient(135deg, #fef3c7, #fde68a); }
+
+    .rest-tile[data-tone="1"] {
+      background: linear-gradient(135deg, #fde68a, #fdba74);
+    }
+
+    .rest-tile[data-tone="2"] {
+      background: linear-gradient(135deg, #d1fae5, #a7f3d0);
+    }
+
+    .rest-tile[data-tone="3"] {
+      background: linear-gradient(135deg, #e0e7ff, #c7d2fe);
+    }
+
+    .rest-tile[data-tone="4"] {
+      background: linear-gradient(135deg, #ffe4e6, #fecdd3);
+    }
+
+    .rest-tile[data-tone="5"] {
+      background: linear-gradient(135deg, #fef3c7, #fde68a);
+    }
+
     .rest-tile-emoji {
       position: absolute;
       right: 16px;
@@ -733,6 +1006,7 @@
       line-height: 1;
       opacity: 0.9;
     }
+
     .rest-body {
       padding: 13px 14px 14px;
       display: flex;
@@ -740,13 +1014,20 @@
       gap: 6px;
       flex: 1;
     }
+
     .rest-title-row {
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
       gap: 8px;
     }
-    .rest-name { font-weight: 700; font-size: 16px; line-height: 1.25; }
+
+    .rest-name {
+      font-weight: 700;
+      font-size: 16px;
+      line-height: 1.25;
+    }
+
     .rest-rating {
       display: inline-flex;
       align-items: center;
@@ -760,7 +1041,12 @@
       white-space: nowrap;
       flex-shrink: 0;
     }
-    .rest-cuisine { font-size: 13px; color: var(--muted); }
+
+    .rest-cuisine {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
     .rest-meta-row {
       display: flex;
       align-items: center;
@@ -780,8 +1066,16 @@
       text-align: center;
       color: var(--muted);
     }
-    .empty-state h3 { margin: 0 0 6px; color: var(--text); }
-    .empty-state p { margin: 0 0 14px; font-size: 14px; }
+
+    .empty-state h3 {
+      margin: 0 0 6px;
+      color: var(--text);
+    }
+
+    .empty-state p {
+      margin: 0 0 14px;
+      font-size: 14px;
+    }
 
     /* Menu Drawer */
     .drawer-backdrop {
@@ -792,6 +1086,7 @@
       display: flex;
       justify-content: flex-end;
     }
+
     .drawer-panel {
       width: 100%;
       max-width: 520px;
@@ -801,6 +1096,7 @@
       flex-direction: column;
       box-shadow: -8px 0 32px rgba(28, 22, 19, 0.16);
     }
+
     .drawer-head {
       padding: 16px 18px;
       border-bottom: 1px solid var(--border);
@@ -810,8 +1106,17 @@
       gap: 10px;
       background: var(--surface-warm);
     }
-    .drawer-head h2 { margin: 0 0 3px; font-size: 19px; }
-    .drawer-head-sub { font-size: 12.5px; color: var(--muted); }
+
+    .drawer-head h2 {
+      margin: 0 0 3px;
+      font-size: 19px;
+    }
+
+    .drawer-head-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
     .drawer-filters {
       padding: 10px 18px;
       border-bottom: 1px solid var(--border);
@@ -820,6 +1125,7 @@
       flex-wrap: wrap;
       background: var(--surface);
     }
+
     .drawer-filters input {
       flex: 1 1 160px;
       padding: 7px 10px;
@@ -827,11 +1133,13 @@
       border-radius: 8px;
       font-size: 13px;
     }
+
     .drawer-body {
       flex: 1;
       overflow-y: auto;
       padding: 14px 18px 24px;
     }
+
     .drawer-foot {
       padding: 12px 18px;
       border-top: 1px solid var(--border);
@@ -853,9 +1161,24 @@
       align-items: flex-start;
       background: var(--surface);
     }
-    .dish-card.unavailable { opacity: 0.55; }
-    .dish-info { min-width: 0; flex: 1; }
-    .dish-markers { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+
+    .dish-card.unavailable {
+      opacity: 0.55;
+    }
+
+    .dish-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .dish-markers {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
     .veg-dot {
       width: 14px;
       height: 14px;
@@ -865,6 +1188,7 @@
       place-items: center;
       flex-shrink: 0;
     }
+
     .veg-dot::after {
       content: "";
       width: 6px;
@@ -872,19 +1196,66 @@
       border-radius: 50%;
       background: var(--green);
     }
-    .veg-dot.nonveg { border-color: var(--red); }
-    .veg-dot.nonveg::after { background: var(--red); }
-    .veg-dot.egg { border-color: var(--amber); }
-    .veg-dot.egg::after { background: var(--amber); }
-    .dish-name { font-weight: 700; font-size: 14.5px; margin: 0 0 2px; }
-    .dish-price { font-weight: 700; font-size: 13.5px; color: var(--text); }
-    .dish-meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
-    .dish-allergens { font-size: 11.5px; color: var(--amber); margin-top: 3px; }
-    .dish-allergens.safe { color: var(--green); }
-    .dish-actions { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+
+    .veg-dot.nonveg {
+      border-color: var(--red);
+    }
+
+    .veg-dot.nonveg::after {
+      background: var(--red);
+    }
+
+    .veg-dot.egg {
+      border-color: var(--amber);
+    }
+
+    .veg-dot.egg::after {
+      background: var(--amber);
+    }
+
+    .dish-name {
+      font-weight: 700;
+      font-size: 14.5px;
+      margin: 0 0 2px;
+    }
+
+    .dish-price {
+      font-weight: 700;
+      font-size: 13.5px;
+      color: var(--text);
+    }
+
+    .dish-meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .dish-allergens {
+      font-size: 11.5px;
+      color: var(--amber);
+      margin-top: 3px;
+    }
+
+    .dish-allergens.safe {
+      color: var(--green);
+    }
+
+    .dish-actions {
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+    }
 
     /* Shared Qty Controls */
-    .qty-controls { display: inline-flex; align-items: center; gap: 4px; }
+    .qty-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
     .qty-btn {
       width: 28px;
       height: 28px;
@@ -896,8 +1267,18 @@
       display: inline-grid;
       place-items: center;
     }
-    .qty-btn:hover:not(:disabled) { background: var(--surface-muted); border-color: var(--border-strong); }
-    .qty-val { min-width: 22px; text-align: center; font-weight: 700; font-size: 13px; }
+
+    .qty-btn:hover:not(:disabled) {
+      background: var(--surface-muted);
+      border-color: var(--border-strong);
+    }
+
+    .qty-val {
+      min-width: 22px;
+      text-align: center;
+      font-weight: 700;
+      font-size: 13px;
+    }
 
     /* Modals */
     .modal-backdrop {
@@ -909,6 +1290,7 @@
       padding: 16px;
       z-index: 80;
     }
+
     .modal-card {
       width: 100%;
       max-width: 480px;
@@ -920,6 +1302,7 @@
       box-shadow: var(--shadow);
       padding: 20px;
     }
+
     .card-head {
       display: flex;
       align-items: center;
@@ -927,7 +1310,12 @@
       gap: 8px;
       margin-bottom: 12px;
     }
-    .card-title { font-size: 16px; font-weight: 700; margin: 0; }
+
+    .card-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0;
+    }
 
     /* Cart Drawer items & checkout */
     .cart-rest {
@@ -939,6 +1327,7 @@
       font-size: 14.5px;
       margin-bottom: 10px;
     }
+
     .cart-item {
       display: flex;
       align-items: flex-start;
@@ -947,8 +1336,17 @@
       padding: 9px 0;
       border-bottom: 1px solid var(--border);
     }
-    .cart-item-name { font-weight: 600; font-size: 14px; }
-    .cart-item-sub { font-size: 12px; color: var(--muted); }
+
+    .cart-item-name {
+      font-weight: 600;
+      font-size: 14px;
+    }
+
+    .cart-item-sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
     .cart-total-row {
       display: flex;
       justify-content: space-between;
@@ -956,6 +1354,7 @@
       font-size: 15px;
       padding-top: 10px;
     }
+
     .checkout-preview-box {
       background: var(--surface-warm);
       border: 1px solid var(--border-strong);
@@ -963,7 +1362,12 @@
       padding: 14px;
       margin-top: 14px;
     }
-    .checkout-preview-box h3 { margin: 0 0 8px; font-size: 15px; }
+
+    .checkout-preview-box h3 {
+      margin: 0 0 8px;
+      font-size: 15px;
+    }
+
     .ack-box {
       background: var(--amber-soft);
       border: 1.5px solid #d97706;
@@ -971,8 +1375,20 @@
       padding: 12px;
       margin-top: 12px;
     }
-    .ack-box strong { display: block; color: var(--amber); margin-bottom: 4px; font-size: 13.5px; }
-    .ack-box p { margin: 0 0 10px; font-size: 13px; color: var(--text); }
+
+    .ack-box strong {
+      display: block;
+      color: var(--amber);
+      margin-bottom: 4px;
+      font-size: 13.5px;
+    }
+
+    .ack-box p {
+      margin: 0 0 10px;
+      font-size: 13px;
+      color: var(--text);
+    }
+
     .cod-label {
       display: inline-flex;
       align-items: center;
@@ -993,12 +1409,14 @@
       gap: 16px;
       align-items: start;
     }
+
     .panel {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       box-shadow: var(--shadow-sm);
     }
+
     .chat-panel {
       display: flex;
       flex-direction: column;
@@ -1006,6 +1424,7 @@
       min-height: 500px;
       overflow: hidden;
     }
+
     .chat-head {
       display: flex;
       align-items: center;
@@ -1016,9 +1435,24 @@
       background: var(--surface-warm);
       flex-wrap: wrap;
     }
-    .chat-head-left { display: flex; align-items: center; gap: 8px; }
-    .chat-head-right { display: flex; align-items: center; gap: 6px; }
-    .chat-head-title { font-weight: 800; font-size: 15px; }
+
+    .chat-head-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .chat-head-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .chat-head-title {
+      font-weight: 800;
+      font-size: 15px;
+    }
+
     .conv-select {
       max-width: 190px;
       padding: 5px 8px;
@@ -1036,6 +1470,7 @@
       border-bottom: 1px solid var(--border);
       background: var(--surface);
     }
+
     .constraint-chip {
       display: inline-flex;
       align-items: center;
@@ -1048,6 +1483,7 @@
       font-size: 12px;
       font-weight: 600;
     }
+
     .constraint-chip-clear {
       border: none;
       background: transparent;
@@ -1067,15 +1503,32 @@
       flex-direction: column;
       gap: 12px;
     }
+
     .empty-chat {
       margin: auto;
       text-align: center;
       max-width: 480px;
       color: var(--muted);
     }
-    .empty-chat h2 { margin: 0 0 6px; color: var(--text); font-size: 19px; }
-    .empty-chat p { margin: 0 0 14px; font-size: 13.5px; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+
+    .empty-chat h2 {
+      margin: 0 0 6px;
+      color: var(--text);
+      font-size: 19px;
+    }
+
+    .empty-chat p {
+      margin: 0 0 14px;
+      font-size: 13.5px;
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: center;
+    }
+
     .chip {
       border: 1px solid var(--border);
       background: var(--surface-warm);
@@ -1086,11 +1539,29 @@
       cursor: pointer;
       text-align: left;
     }
-    .chip:hover { border-color: var(--accent); background: var(--accent-soft); }
 
-    .msg { display: flex; flex-direction: column; max-width: 88%; gap: 4px; }
-    .msg-user { align-self: flex-end; align-items: flex-end; }
-    .msg-assistant { align-self: flex-start; align-items: flex-start; }
+    .chip:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .msg {
+      display: flex;
+      flex-direction: column;
+      max-width: 88%;
+      gap: 4px;
+    }
+
+    .msg-user {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+
+    .msg-assistant {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+
     .bubble {
       padding: 10px 13px;
       border-radius: 14px;
@@ -1098,18 +1569,25 @@
       word-break: break-word;
       font-size: 14px;
     }
+
     .msg-user .bubble {
       background: var(--ink-dark);
       color: #fff;
       border-bottom-right-radius: 4px;
     }
+
     .msg-assistant .bubble {
       background: var(--surface-muted);
       color: var(--text);
       border: 1px solid var(--border);
       border-bottom-left-radius: 4px;
     }
-    .msg-meta { font-size: 11px; color: var(--muted); }
+
+    .msg-meta {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
     .loading-row {
       display: inline-flex;
       align-items: center;
@@ -1121,6 +1599,7 @@
       font-size: 13px;
       color: var(--muted);
     }
+
     .spinner {
       width: 14px;
       height: 14px;
@@ -1129,7 +1608,12 @@
       border-radius: 50%;
       animation: spin 0.7s linear infinite;
     }
-    @keyframes spin { to { transform: rotate(360deg); } }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
 
     .tool-trace {
       border: 1px solid var(--border);
@@ -1138,6 +1622,7 @@
       font-size: 12.5px;
       max-width: 100%;
     }
+
     .tool-trace summary {
       padding: 6px 10px;
       cursor: pointer;
@@ -1145,11 +1630,40 @@
       font-weight: 600;
       user-select: none;
     }
-    .tool-trace-body { padding: 4px 10px 10px; border-top: 1px solid var(--border); }
-    .tool-steps { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-    .tool-step-line { font-size: 12.5px; color: var(--text); padding-left: 14px; position: relative; }
-    .tool-step-line::before { content: "•"; position: absolute; left: 2px; color: var(--accent); font-weight: 700; }
-    .tool-err { color: var(--red); }
+
+    .tool-trace-body {
+      padding: 4px 10px 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .tool-steps {
+      list-style: none;
+      margin: 6px 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .tool-step-line {
+      font-size: 12.5px;
+      color: var(--text);
+      padding-left: 14px;
+      position: relative;
+    }
+
+    .tool-step-line::before {
+      content: "•";
+      position: absolute;
+      left: 2px;
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .tool-err {
+      color: var(--red);
+    }
+
     .tool-tech-toggle {
       display: inline-flex;
       align-items: center;
@@ -1159,9 +1673,26 @@
       margin-top: 6px;
       cursor: pointer;
     }
-    .tool-tech-panel { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
-    .tool-item { border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; background: var(--bg); }
-    .tool-name { font-weight: 700; font-size: 12px; }
+
+    .tool-tech-panel {
+      margin-top: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .tool-item {
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 8px;
+      background: var(--bg);
+    }
+
+    .tool-name {
+      font-weight: 700;
+      font-size: 12px;
+    }
+
     .tool-pre {
       margin: 4px 0 0;
       padding: 6px;
@@ -1185,8 +1716,17 @@
       border-top: 1px solid #f59e0b;
       flex-wrap: wrap;
     }
-    .confirm-text { font-size: 13px; font-weight: 600; color: #78350f; }
-    .confirm-actions { display: flex; gap: 6px; }
+
+    .confirm-text {
+      font-size: 13px;
+      font-weight: 600;
+      color: #78350f;
+    }
+
+    .confirm-actions {
+      display: flex;
+      gap: 6px;
+    }
 
     .chat-composer {
       border-top: 1px solid var(--border);
@@ -1196,9 +1736,29 @@
       flex-direction: column;
       gap: 8px;
     }
-    .quick-prompts { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
-    .quick-prompts .chip { white-space: nowrap; flex-shrink: 0; font-size: 12px; padding: 4px 10px; }
-    .voice-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+
+    .quick-prompts {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+
+    .quick-prompts .chip {
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-size: 12px;
+      padding: 4px 10px;
+    }
+
+    .voice-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+
     .voice-lang {
       padding: 4px 7px;
       border: 1px solid var(--border);
@@ -1207,7 +1767,15 @@
       font-size: 12px;
       max-width: 210px;
     }
-    .voice-toggle { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; color: var(--muted); }
+
+    .voice-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      color: var(--muted);
+    }
+
     .voice-status {
       font-size: 12px;
       padding: 2px 8px;
@@ -1215,8 +1783,19 @@
       background: var(--surface-muted);
       color: var(--muted);
     }
-    .voice-status.listening { background: var(--red-soft); color: var(--red); font-weight: 600; }
-    .composer-row { display: flex; gap: 8px; align-items: flex-end; }
+
+    .voice-status.listening {
+      background: var(--red-soft);
+      color: var(--red);
+      font-weight: 600;
+    }
+
+    .composer-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+    }
+
     .composer-input {
       flex: 1;
       resize: none;
@@ -1228,20 +1807,46 @@
       background: var(--bg);
       font-size: 14px;
     }
+
     .composer-input:focus {
       outline: none;
       border-color: var(--accent);
       box-shadow: 0 0 0 3px var(--accent-ring);
       background: var(--surface);
     }
-    .btn-mic.listening { background: var(--red-soft); border-color: var(--red); color: var(--red); }
 
-    .genie-sidebar { display: flex; flex-direction: column; gap: 14px; }
-    .card { padding: 16px; }
+    .btn-mic.listening {
+      background: var(--red-soft);
+      border-color: var(--red);
+      color: var(--red);
+    }
+
+    .genie-sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card {
+      padding: 16px;
+    }
 
     /* Order tracker */
-    .order-steps { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
-    .order-step { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+    .order-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 10px 0;
+    }
+
+    .order-step {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
     .step-dot {
       width: 10px;
       height: 10px;
@@ -1249,10 +1854,25 @@
       background: var(--border-strong);
       flex-shrink: 0;
     }
-    .order-step.done { color: var(--text); font-weight: 600; }
-    .order-step.done .step-dot { background: var(--green); }
-    .order-step.current { color: var(--accent-dark); font-weight: 700; }
-    .order-step.current .step-dot { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+
+    .order-step.done {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .order-step.done .step-dot {
+      background: var(--green);
+    }
+
+    .order-step.current {
+      color: var(--accent-dark);
+      font-weight: 700;
+    }
+
+    .order-step.current .step-dot {
+      background: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-ring);
+    }
 
     /* ORDERS TAB */
     .orders-grid {
@@ -1260,7 +1880,11 @@
       grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
       gap: 16px;
     }
-    .order-card { padding: 16px; }
+
+    .order-card {
+      padding: 16px;
+    }
+
     .order-items-list {
       margin: 8px 0 0;
       padding: 8px 0 0;
@@ -1272,41 +1896,257 @@
 
     /* Responsive */
     @media (max-width: 960px) {
-      .landing-hero { grid-template-columns: 1fr; }
-      .landing-features { grid-template-columns: 1fr; }
-      .genie-layout { grid-template-columns: 1fr; }
-      .genie-sidebar { display: none; }
-      .top-search { max-width: 220px; }
+      .landing-hero {
+        grid-template-columns: 1fr;
+      }
+
+      .landing-features {
+        grid-template-columns: 1fr;
+      }
+
+      .genie-layout {
+        grid-template-columns: 1fr;
+      }
+
+      .genie-sidebar {
+        display: none;
+      }
+
+      .top-search {
+        max-width: 220px;
+      }
     }
+
     @media (max-width: 768px) {
-      .topbar { padding: 8px 12px; gap: 8px; flex-wrap: wrap; }
-      .nav-tabs { display: none; }
-      .loc-btn { max-width: 150px; }
-      .top-search { order: 3; max-width: none; flex: 1 1 100%; }
-      .topbar-actions { margin-left: auto; }
-      .mobile-bottom-nav { display: grid; }
-      .route-view { padding: 14px 12px 86px; }
-      .chat-panel { height: calc(100vh - 196px); min-height: 400px; }
-      .field-row { grid-template-columns: 1fr; }
-      .msg { max-width: 94%; }
+      .topbar {
+        padding: 8px 12px;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .nav-tabs {
+        display: none;
+      }
+
+      .loc-btn {
+        max-width: 150px;
+      }
+
+      .top-search {
+        order: 3;
+        max-width: none;
+        flex: 1 1 100%;
+      }
+
+      .topbar-actions {
+        margin-left: auto;
+      }
+
+      .mobile-bottom-nav {
+        display: grid;
+      }
+
+      .route-view {
+        padding: 14px 12px 86px;
+      }
+
+      .chat-panel {
+        height: calc(100vh - 196px);
+        min-height: 400px;
+      }
+
+      .field-row {
+        grid-template-columns: 1fr;
+      }
+
+      .msg {
+        max-width: 94%;
+      }
     }
+
     @media (max-width: 400px) {
-      .wordmark { font-size: 18px; }
-      .loc-btn { display: none; }
-      .hero-search-bar { padding: 6px; }
+      .wordmark {
+        font-size: 18px;
+      }
+
+      .loc-btn {
+        display: none;
+      }
+
+      .hero-search-bar {
+        padding: 6px;
+      }
+    }
+
+    /* Smart features: Scheduled Orders, Diet Planner & inline Genie cards */
+    .smart-tabs {
+      display: inline-flex;
+      gap: 4px;
+      background: var(--surface-muted);
+      padding: 4px;
+      border-radius: var(--radius-pill);
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .smart-tab {
+      border: none;
+      background: transparent;
+      padding: 7px 14px;
+      border-radius: var(--radius-pill);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .smart-tab.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 4px rgba(28, 22, 19, 0.08);
+    }
+    .smart-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 14px;
+    }
+    .sched-card {
+      padding: 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sched-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .weekday-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 6px 0;
+    }
+    .wd-pill {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      padding: 5px 10px;
+      border-radius: var(--radius-pill);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .wd-pill.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .inline-smart-card {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 12px;
+      margin-top: 6px;
+      width: 100%;
+      max-width: 560px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: var(--shadow-sm);
+    }
+    .inline-smart-title {
+      font-size: 13.5px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .reorder-row {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 10px;
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .reorder-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .macro-bar-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 8px;
+    }
+    .macro-bar-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .macro-track {
+      height: 8px;
+      border-radius: var(--radius-pill);
+      background: var(--surface-muted);
+      overflow: hidden;
+    }
+    .macro-fill {
+      height: 100%;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      transition: width 0.2s;
+    }
+    .macro-fill.protein { background: #15803d; }
+    .macro-fill.carbs { background: #e85a19; }
+    .macro-fill.fat { background: #d97706; }
+    .diet-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 360px) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .meal-plan-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .toggle-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    @media (max-width: 960px) {
+      .diet-layout { grid-template-columns: 1fr; }
     }
   </style>
 </head>
+
 <body>
   <!-- LOGGED-OUT LANDING + AUTH -->
   <div id="auth-view" class="landing-shell">
     <nav class="landing-nav" aria-label="Twiggy navigation">
       <button class="wordmark" type="button" id="landing-home-btn" aria-label="Twiggy home">
         <span class="wordmark-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 13h16a8 8 0 0 1-16 0Z"/>
-            <path d="M8 9c0-2 2-2 2-4"/>
-            <path d="M14 9c0-2 2-2 2-4"/>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 13h16a8 8 0 0 1-16 0Z" />
+            <path d="M8 9c0-2 2-2 2-4" />
+            <path d="M14 9c0-2 2-2 2-4" />
           </svg>
         </span>
         <span class="wordmark-text">Twiggy<span class="wordmark-dot">.</span></span>
@@ -1341,16 +2181,16 @@
 
       <div class="hero-art" aria-hidden="true">
         <svg width="132" height="132" viewBox="0 0 140 140" fill="none">
-          <circle cx="70" cy="70" r="62" fill="#fff"/>
-          <path d="M26 72h88c0 24.3-19.7 44-44 44S26 96.3 26 72Z" fill="#e85a19"/>
-          <path d="M36 72h68c0 17-15.2 31-34 31S36 89 36 72Z" fill="#f97316"/>
-          <ellipse cx="70" cy="72" rx="44" ry="12" fill="#fed7aa"/>
-          <circle cx="56" cy="70" r="6" fill="#15803d"/>
-          <circle cx="74" cy="68" r="7" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
-          <circle cx="88" cy="71" r="5" fill="#b91c1c"/>
-          <path d="M52 52c0-7 6-9 6-16" stroke="#c2410c" stroke-width="4" stroke-linecap="round"/>
-          <path d="M70 49c0-8 6-10 6-18" stroke="#c2410c" stroke-width="4" stroke-linecap="round"/>
-          <path d="M88 52c0-7 6-9 6-16" stroke="#c2410c" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="70" cy="70" r="62" fill="#fff" />
+          <path d="M26 72h88c0 24.3-19.7 44-44 44S26 96.3 26 72Z" fill="#e85a19" />
+          <path d="M36 72h68c0 17-15.2 31-34 31S36 89 36 72Z" fill="#f97316" />
+          <ellipse cx="70" cy="72" rx="44" ry="12" fill="#fed7aa" />
+          <circle cx="56" cy="70" r="6" fill="#15803d" />
+          <circle cx="74" cy="68" r="7" fill="#fef3c7" stroke="#d97706" stroke-width="2" />
+          <circle cx="88" cy="71" r="5" fill="#b91c1c" />
+          <path d="M52 52c0-7 6-9 6-16" stroke="#c2410c" stroke-width="4" stroke-linecap="round" />
+          <path d="M70 49c0-8 6-10 6-18" stroke="#c2410c" stroke-width="4" stroke-linecap="round" />
+          <path d="M88 52c0-7 6-9 6-16" stroke="#c2410c" stroke-width="4" stroke-linecap="round" />
         </svg>
         <div class="hero-art-badges">
           <span class="hero-pill">6 Indian cities</span>
@@ -1364,12 +2204,14 @@
       <div class="feature-card">
         <div class="feature-icon" aria-hidden="true">🍲</div>
         <h3>Food delivery</h3>
-        <p>Discover open local kitchens with live pricing, ratings, prep ETAs, and clear veg/Jain and allergen labels.</p>
+        <p>Discover open local kitchens with live pricing, ratings, prep ETAs, and clear veg/Jain and allergen labels.
+        </p>
       </div>
       <div class="feature-card">
         <div class="feature-icon" aria-hidden="true">✨</div>
         <h3>Genie</h3>
-        <p>Order by chatting, in English or Hinglish. Your diet, allergens, and budget rules are always enforced in code.</p>
+        <p>Order by chatting, in English or Hinglish. Your diet, allergens, and budget rules are always enforced in
+          code.</p>
       </div>
       <div class="feature-card">
         <div class="feature-icon" aria-hidden="true">🛵</div>
@@ -1394,7 +2236,8 @@
           </div>
           <div class="field">
             <label for="login-password">Password</label>
-            <input id="login-password" type="password" autocomplete="current-password" placeholder="Your password" required>
+            <input id="login-password" type="password" autocomplete="current-password" placeholder="Your password"
+              required>
           </div>
           <button id="login-submit" class="btn btn-primary btn-full" type="submit">Log in</button>
         </form>
@@ -1406,7 +2249,8 @@
           </div>
           <div class="field">
             <label for="signup-password">Password (min 8 chars)</label>
-            <input id="signup-password" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required>
+            <input id="signup-password" type="password" autocomplete="new-password" minlength="8"
+              placeholder="At least 8 characters" required>
           </div>
           <div class="field-row">
             <div class="field">
@@ -1455,10 +2299,11 @@
     <header class="topbar">
       <button class="wordmark" id="top-wordmark-btn" type="button" aria-label="Twiggy Food">
         <span class="wordmark-mark" aria-hidden="true">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 13h16a8 8 0 0 1-16 0Z"/>
-            <path d="M8 9c0-2 2-2 2-4"/>
-            <path d="M14 9c0-2 2-2 2-4"/>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 13h16a8 8 0 0 1-16 0Z" />
+            <path d="M8 9c0-2 2-2 2-4" />
+            <path d="M14 9c0-2 2-2 2-4" />
           </svg>
         </span>
         <span class="wordmark-text">Twiggy<span class="wordmark-dot">.</span></span>
@@ -1484,6 +2329,8 @@
           <span>Genie</span>
           <span class="badge badge-ai">AI</span>
         </button>
+        <button id="nav-scheduled-btn" class="nav-tab" data-route="scheduled" type="button">Scheduled</button>
+        <button id="nav-diet-btn" class="nav-tab" data-route="diet" type="button">Diet</button>
         <button id="nav-orders-btn" class="nav-tab" data-route="orders" type="button">Orders</button>
       </nav>
 
@@ -1495,7 +2342,8 @@
         </button>
 
         <div class="profile-menu-wrap">
-          <button id="profile-menu-btn" class="btn btn-secondary btn-sm" type="button" aria-expanded="false" aria-haspopup="menu">
+          <button id="profile-menu-btn" class="btn btn-secondary btn-sm" type="button" aria-expanded="false"
+            aria-haspopup="menu">
             Profile ▾
           </button>
           <div id="profile-dropdown" class="profile-dropdown hidden" role="menu">
@@ -1528,7 +2376,8 @@
         <div>
           <span class="badge badge-ai">AI ASSISTANT</span>
           <h2>Not sure what to pick? Ask Genie.</h2>
-          <p>Order by chatting in English or Hinglish. Genie enforces your diet, allergens, budget, and ETA limits automatically.</p>
+          <p>Order by chatting in English or Hinglish. Genie enforces your diet, allergens, budget, and ETA limits
+            automatically.</p>
         </div>
         <button id="banner-open-genie-btn" class="btn btn-primary" type="button">Chat with Genie →</button>
       </section>
@@ -1589,6 +2438,8 @@
               <span class="badge badge-ai">AI</span>
             </div>
             <div class="chat-head-right">
+              <button id="genie-open-scheduled-btn" class="btn btn-ghost btn-xs" type="button">Scheduled</button>
+              <button id="genie-open-diet-btn" class="btn btn-ghost btn-xs" type="button">Diet</button>
               <select id="conv-select" class="conv-select" aria-label="Past conversations">
                 <option value="">New conversation</option>
               </select>
@@ -1619,7 +2470,8 @@
                 <input id="voice-tts-toggle" type="checkbox">
                 <span>Read replies aloud</span>
               </label>
-              <select id="voice-picker" class="voice-lang" aria-label="Read-aloud voice" title="Preferred read-aloud voice">
+              <select id="voice-picker" class="voice-lang" aria-label="Read-aloud voice"
+                title="Preferred read-aloud voice">
                 <option value="">Auto (best en-IN / hi-IN)</option>
               </select>
               <span id="voice-note" class="muted-note hidden"></span>
@@ -1627,14 +2479,10 @@
             </div>
             <form id="chat-form" class="composer-row">
               <label for="chat-input" class="sr-only">Message Genie</label>
-              <textarea
-                id="chat-input"
-                class="composer-input"
-                rows="1"
-                placeholder="Ask Genie what you feel like eating..."
-                required
-              ></textarea>
-              <button id="voice-mic-btn" class="btn btn-secondary btn-mic" type="button" aria-pressed="false" aria-label="Start voice input">Mic</button>
+              <textarea id="chat-input" class="composer-input" rows="1"
+                placeholder="Ask Genie what you feel like eating..." required></textarea>
+              <button id="voice-mic-btn" class="btn btn-secondary btn-mic" type="button" aria-pressed="false"
+                aria-label="Start voice input">Mic</button>
               <button id="chat-send-btn" class="btn btn-primary" type="submit">Send</button>
             </form>
           </div>
@@ -1644,7 +2492,8 @@
           <section class="panel card" aria-label="Cart summary">
             <div class="card-head">
               <h2 class="card-title">Cart</h2>
-              <button id="genie-side-cart-btn" class="btn btn-secondary btn-xs" type="button">Open &amp; checkout</button>
+              <button id="genie-side-cart-btn" class="btn btn-secondary btn-xs" type="button">Open &amp;
+                checkout</button>
             </div>
             <div id="genie-side-cart-body"></div>
           </section>
@@ -1657,6 +2506,119 @@
             <div id="order-body"></div>
           </section>
         </aside>
+      </div>
+    </main>
+
+    <!-- ROUTE: #scheduled -->
+    <main id="route-scheduled" class="route-view hidden">
+      <div class="food-hero-strip">
+        <div>
+          <h1>Scheduled orders</h1>
+          <p>Manage one-time and recurring deliveries with optional pre-dispatch confirmation.</p>
+        </div>
+        <button id="sched-new-via-genie-btn" class="btn btn-primary btn-sm" type="button">+ Schedule with Genie</button>
+      </div>
+      <div id="sched-error" class="banner banner-error hidden" role="alert"></div>
+      <div id="sched-success" class="banner banner-success hidden"></div>
+      <div class="smart-tabs" role="tablist" aria-label="Schedule filters">
+        <button class="smart-tab active" data-sched-tab="active" type="button">Active</button>
+        <button class="smart-tab" data-sched-tab="paused" type="button">Paused</button>
+        <button class="smart-tab" data-sched-tab="history" type="button">History</button>
+      </div>
+      <div id="sched-loading" class="empty-state hidden">
+        <div class="loading-row" style="background:transparent;border:none;">
+          <span class="spinner"></span>
+          <span>Loading schedules...</span>
+        </div>
+      </div>
+      <div id="sched-list" class="smart-grid"></div>
+      <div id="sched-empty" class="empty-state hidden">
+        <h3>No scheduled orders here</h3>
+        <p>Ask Genie something like "Deliver my lunch daily at 1:00 PM" or convert a Diet meal plan into a recurring schedule.</p>
+        <button id="sched-empty-genie-btn" class="btn btn-secondary btn-sm" type="button">Ask Genie to schedule</button>
+      </div>
+    </main>
+
+    <!-- ROUTE: #diet -->
+    <main id="route-diet" class="route-view hidden">
+      <div class="food-hero-strip">
+        <div>
+          <h1>Diet &amp; Macro Planner</h1>
+          <p>Target daily protein and carbs directly or calculate them from your body weight and goal — always filtered for your safety profile.</p>
+        </div>
+      </div>
+      <div id="diet-error" class="banner banner-error hidden" role="alert"></div>
+      <div id="diet-success" class="banner banner-success hidden"></div>
+      <div class="diet-layout">
+        <section class="panel card" aria-label="Macro planner inputs">
+          <div class="smart-tabs" style="width:100%;display:grid;grid-template-columns:1fr 1fr;">
+            <button id="diet-mode-macros" class="smart-tab active" type="button">By Macros</button>
+            <button id="diet-mode-weight" class="smart-tab" type="button">By Body Weight</button>
+          </div>
+
+          <div id="diet-weight-panel" class="hidden">
+            <div class="field-row">
+              <div class="field">
+                <label for="diet-weight-val">Body weight</label>
+                <input id="diet-weight-val" type="number" min="30" max="551" step="0.5" value="75" placeholder="e.g. 75">
+              </div>
+              <div class="field">
+                <label for="diet-weight-unit">Unit</label>
+                <select id="diet-weight-unit">
+                  <option value="kg">kg</option>
+                  <option value="lbs">lbs</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="diet-goal">Fitness goal</label>
+              <select id="diet-goal">
+                <option value="weight_loss">Weight Loss</option>
+                <option value="maintenance" selected>Maintenance</option>
+                <option value="muscle_gain">Muscle Gain</option>
+              </select>
+            </div>
+            <button id="diet-calc-btn" class="btn btn-secondary btn-full" type="button" style="margin-bottom:10px;">Calculate macro targets</button>
+            <div id="diet-calc-summary" class="banner banner-warn hidden"></div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="diet-target-protein">Protein target (g)</label>
+              <input id="diet-target-protein" type="number" min="1" max="500" step="1" value="120">
+            </div>
+            <div class="field">
+              <label for="diet-target-carbs">Carbs target (g)</label>
+              <input id="diet-target-carbs" type="number" min="1" max="1000" step="1" value="180">
+            </div>
+          </div>
+          <div class="field">
+            <label for="diet-plan-type">Plan type</label>
+            <select id="diet-plan-type">
+              <option value="full_day">Full-Day Meal Plan (Breakfast / Lunch / Dinner)</option>
+              <option value="single_meal">Single-Meal Suggestions</option>
+            </select>
+          </div>
+          <button id="diet-generate-btn" class="btn btn-primary btn-full" type="button">Generate meal plan</button>
+          <p class="muted-note" style="margin-top:10px;font-size:12px;">
+            Macro estimates are general nutritional guidelines, not medical advice.
+          </p>
+        </section>
+
+        <section class="panel card" aria-label="Curated meal plan">
+          <div id="diet-plan-loading" class="empty-state hidden">
+            <div class="loading-row" style="background:transparent;border:none;">
+              <span class="spinner"></span>
+              <span>Matching safe healthy meals...</span>
+            </div>
+          </div>
+          <div id="diet-plan-output">
+            <div class="empty-state">
+              <h3>Ready to plan your meals</h3>
+              <p>Enter your protein/carb targets or body weight and click Generate meal plan.</p>
+            </div>
+          </div>
+        </section>
       </div>
     </main>
 
@@ -1712,7 +2674,8 @@
   </div>
 
   <!-- RESTAURANT MENU DRAWER -->
-  <div id="menu-drawer" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="menu-drawer-title">
+  <div id="menu-drawer" class="drawer-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="menu-drawer-title">
     <div class="drawer-panel">
       <div class="drawer-head">
         <div>
@@ -1722,7 +2685,8 @@
         <button id="close-menu-btn" class="btn btn-secondary btn-sm" type="button">Close</button>
       </div>
       <div class="drawer-filters">
-        <input id="menu-search-input" type="search" placeholder="Search dishes on this menu..." aria-label="Search menu">
+        <input id="menu-search-input" type="search" placeholder="Search dishes on this menu..."
+          aria-label="Search menu">
         <select id="menu-veg-filter" class="filter-select" aria-label="Filter menu by diet">
           <option value="">All safe</option>
           <option value="veg">Veg</option>
@@ -1749,12 +2713,14 @@
   </div>
 
   <!-- SHARED CART & CHECKOUT DRAWER -->
-  <div id="cart-drawer" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cart-drawer-title">
+  <div id="cart-drawer" class="drawer-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="cart-drawer-title">
     <div class="drawer-panel">
       <div class="drawer-head">
         <div>
           <h2 id="cart-drawer-title">Your Cart</h2>
-          <div class="drawer-head-sub">Shared live between Food &amp; Genie <span id="cart-version-badge" class="badge">v0</span></div>
+          <div class="drawer-head-sub">Shared live between Food &amp; Genie <span id="cart-version-badge"
+              class="badge">v0</span></div>
         </div>
         <button id="close-cart-btn" class="btn btn-secondary btn-sm" type="button">Close</button>
       </div>
@@ -1768,7 +2734,8 @@
   </div>
 
   <!-- PROFILE MODAL -->
-  <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+  <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="profile-modal-title">
     <div class="modal-card">
       <div class="card-head">
         <h2 id="profile-modal-title" class="card-title">Your Profile &amp; Delivery</h2>
@@ -1816,6 +2783,50 @@
     </div>
   </div>
 
+  <!-- SCHEDULE CREATE / EDIT MODAL -->
+  <div id="schedule-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sched-modal-title">
+    <div class="modal-card">
+      <div class="card-head">
+        <h2 id="sched-modal-title" class="card-title">Confirm Schedule</h2>
+        <button id="close-sched-modal-btn" class="btn btn-secondary btn-sm" type="button">Close</button>
+      </div>
+      <div id="sched-modal-error" class="banner banner-error hidden" role="alert"></div>
+      <div id="sched-modal-warning" class="banner banner-warn hidden"></div>
+      <div id="sched-modal-summary" class="muted-note" style="margin-bottom:10px;"></div>
+      <form id="sched-modal-form">
+        <div class="field-row">
+          <div class="field">
+            <label for="sched-cadence">Cadence</label>
+            <select id="sched-cadence">
+              <option value="one_time">One-time</option>
+              <option value="daily">Daily</option>
+              <option value="weekly_custom">Custom weekdays</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sched-time">Delivery time (HH:MM)</label>
+            <input id="sched-time" type="time" value="13:00" required>
+          </div>
+        </div>
+        <div id="sched-date-wrap" class="field">
+          <label for="sched-date">Delivery date</label>
+          <input id="sched-date" type="date">
+        </div>
+        <div id="sched-days-wrap" class="field hidden">
+          <label>Repeat on</label>
+          <div id="sched-weekdays" class="weekday-grid"></div>
+        </div>
+        <div class="field">
+          <label class="toggle-row">
+            <input id="sched-pre-dispatch" type="checkbox" checked>
+            <span>Require pre-dispatch confirmation (30–60 min before dispatch)</span>
+          </label>
+        </div>
+        <button id="sched-modal-save-btn" class="btn btn-primary btn-full" type="submit">Confirm schedule</button>
+      </form>
+    </div>
+  </div>
+
   <script>
     (function () {
       "use strict";
@@ -1836,6 +2847,9 @@
         { label: "Desserts", emoji: "🍮" }
       ];
       const EXAMPLE_PROMPTS = [
+        "Schedule my daily lunch",
+        "Reorder my usual",
+        "Plan a high-protein day",
         "Order something spicy under 300 that arrives in 30 minutes, no peanuts",
         "Ek veg dosa add karo 400 ke andar, open restaurant se",
         "make it two",
@@ -1854,6 +2868,12 @@
         pendingTotal: null,
         sending: false,
         cart: null,
+        schedules: [],
+        schedTab: "active",
+        schedModalCtx: null,
+        dietMode: "macros",
+        dietPlan: null,
+        dietCalc: null,
         checkoutPreview: null,
         checkoutBusy: false,
         restaurants: [],
@@ -2005,6 +3025,7 @@
         el("menu-drawer").classList.add("hidden");
         el("cart-drawer").classList.add("hidden");
         el("profile-modal").classList.add("hidden");
+        el("schedule-modal").classList.add("hidden");
         el("profile-dropdown").classList.add("hidden");
         el("profile-menu-btn").setAttribute("aria-expanded", "false");
       }
@@ -2015,7 +3036,7 @@
           fetch("/api/auth/logout", {
             method: "POST",
             headers: { "Authorization": "Bearer " + currentToken }
-          }).catch(() => {});
+          }).catch(() => { });
         }
         stopListening(true);
         stopSpeaking();
@@ -2077,7 +3098,7 @@
       /* --- Routing (#food, #genie, #orders) --- */
       function normalizeRoute(raw) {
         const h = String(raw || "").replace(/^#/, "").trim().toLowerCase();
-        if (h === "genie" || h === "orders" || h === "food") return h;
+        if (h === "genie" || h === "orders" || h === "food" || h === "scheduled" || h === "diet") return h;
         return "food";
       }
 
@@ -2086,6 +3107,8 @@
         state.route = route;
         el("route-food").classList.toggle("hidden", route !== "food");
         el("route-genie").classList.toggle("hidden", route !== "genie");
+        el("route-scheduled").classList.toggle("hidden", route !== "scheduled");
+        el("route-diet").classList.toggle("hidden", route !== "diet");
         el("route-orders").classList.toggle("hidden", route !== "orders");
 
         document.querySelectorAll("[data-route]").forEach((btn) => {
@@ -2100,6 +3123,12 @@
         }
         if (route === "orders" && state.token) {
           refreshOrders();
+        }
+        if (route === "scheduled" && state.token) {
+          refreshSchedules();
+        }
+        if (route === "diet" && state.token) {
+          loadDietProfile();
         }
         if (route === "food" && state.token && state.restaurants.length === 0) {
           fetchRestaurants();
@@ -2673,9 +3702,9 @@
             addBtn.addEventListener("click", () => addDishToCart(d.id, addBtn));
             actions.appendChild(addBtn);
           }
-          card.appendChild(actions);
-          box.appendChild(card);
-        });
+            card.appendChild(actions);
+            box.appendChild(card);
+          });
       }
 
       async function addDishToCart(dishId, btn) {
@@ -2880,8 +3909,8 @@
               "p",
               "",
               "This total exceeds Rs 2,000 or your default budget. Review carefully and approve the exact total of Rs " +
-                p.total_amount +
-                " before placing the order."
+              p.total_amount +
+              " before placing the order."
             )
           );
           const ackBtn = makeEl("button", "btn btn-primary btn-full", "I approve exact total Rs " + p.total_amount);
@@ -3445,9 +4474,9 @@
         try {
           const data = await apiFetch(
             "/api/genie/conversations/" +
-              encodeURIComponent(state.conversationId) +
-              "/constraints/" +
-              encodeURIComponent(key),
+            encodeURIComponent(state.conversationId) +
+            "/constraints/" +
+            encodeURIComponent(key),
             { method: "DELETE" }
           );
           state.constraintChips = Array.isArray(data.chips) ? data.chips : [];
@@ -3494,6 +4523,10 @@
             loading.appendChild(makeEl("span", "spinner"));
             loading.appendChild(makeEl("span", "", "Genie is working..."));
             wrap.appendChild(loading);
+          }
+          if (m.role === "assistant" && m.smartCard) {
+            const cardNode = buildInlineSmartCard(m.smartCard);
+            if (cardNode) wrap.appendChild(cardNode);
           }
           if (m.role === "assistant" && m.canRetry && m.retryText) {
             const retryBtn = makeEl("button", "btn btn-secondary btn-sm retry-btn", "Retry");
@@ -3973,9 +5006,10 @@
       }
 
       /* --- Streaming chat via fetch() + 90s client timeout --- */
-      async function sendMessage(text) {
+      async function sendMessage(text, opts) {
         const msg = String(text || "").trim();
         if (!msg || state.sending) return;
+        const skipSmart = Boolean(opts && opts.skipSmart);
 
         stopListening(true);
         stopSpeaking();
@@ -4001,10 +5035,37 @@
           showTechDetails: false,
           canRetry: false,
           retryText: msg,
+          smartCard: null,
           _spoken: false
         };
         state.messages.push(assistantMsg);
         renderMessages();
+
+        // Check smart feature router first (scheduling, history-first reorder, diet planner).
+        if (!skipSmart) {
+          try {
+            const tz = (Intl && Intl.DateTimeFormat().resolvedOptions().timeZone) || "Asia/Kolkata";
+            const assist = await apiFetch("/api/smart/assist", {
+              method: "POST",
+              body: JSON.stringify({ message: msg, timezone: tz })
+            });
+            if (assist && assist.handled) {
+              assistantMsg.streaming = false;
+              assistantMsg.text = assist.reply || "";
+              assistantMsg.smartCard = assist;
+              assistantMsg.meta = "Twiggy Smart · " + String(assist.kind || "assist").replace(/_/g, " ");
+              state.sending = false;
+              el("chat-input").disabled = false;
+              el("chat-send-btn").disabled = false;
+              el("chat-send-btn").textContent = "Send";
+              renderMessages();
+              if (assistantMsg.text) speakReply(assistantMsg.text, assistantMsg);
+              return;
+            }
+          } catch (_assistErr) {
+            /* Fall through cleanly to normal Genie chat stream. */
+          }
+        }
 
         const reqBody = { message: msg };
         if (state.conversationId) reqBody.conversation_id = state.conversationId;
@@ -4154,6 +5215,579 @@
         }
       }
 
+      /* --- Smart Features: Scheduled Orders, History-First & Diet Planner --- */
+      const WEEKDAY_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+      let schedSelectedDays = [0, 2, 4];
+
+      function renderWeekdayButtons() {
+        const wrap = el("sched-weekdays");
+        clearNode(wrap);
+        WEEKDAY_SHORT.forEach((lbl, idx) => {
+          const btn = makeEl("button", "wd-pill" + (schedSelectedDays.includes(idx) ? " active" : ""), lbl);
+          btn.type = "button";
+          btn.addEventListener("click", () => {
+            if (schedSelectedDays.includes(idx)) {
+              schedSelectedDays = schedSelectedDays.filter((d) => d !== idx);
+            } else {
+              schedSelectedDays = schedSelectedDays.concat([idx]).sort((a, b) => a - b);
+            }
+            renderWeekdayButtons();
+          });
+          wrap.appendChild(btn);
+        });
+      }
+
+      function syncScheduleModalFields() {
+        const cad = el("sched-cadence").value;
+        el("sched-date-wrap").classList.toggle("hidden", cad !== "one_time");
+        el("sched-days-wrap").classList.toggle("hidden", cad !== "weekly_custom");
+      }
+
+      el("sched-cadence").addEventListener("change", syncScheduleModalFields);
+      el("close-sched-modal-btn").addEventListener("click", () => el("schedule-modal").classList.add("hidden"));
+      el("schedule-modal").addEventListener("click", (evt) => {
+        if (evt.target === el("schedule-modal")) el("schedule-modal").classList.add("hidden");
+      });
+
+      function tomorrowIsoDate() {
+        const d = new Date(Date.now() + 86400000);
+        return d.toISOString().slice(0, 10);
+      }
+
+      function openScheduleModal(ctx) {
+        state.schedModalCtx = ctx;
+        showBanner("sched-modal-error", "");
+        showBanner("sched-modal-warning", "");
+        const isEdit = Boolean(ctx && ctx.scheduleId);
+        el("sched-modal-title").textContent = isEdit ? "Edit Schedule" : "Confirm Schedule";
+        el("sched-modal-save-btn").textContent = isEdit ? "Save changes" : "Confirm schedule";
+        const itemSummary = (ctx.items || []).map((it) => (it.quantity || 1) + "× " + (it.dish_name || it.name || it.dish_id)).join(", ");
+        el("sched-modal-summary").textContent =
+          (ctx.restaurant_name ? ctx.restaurant_name + " — " : "") + itemSummary +
+          (ctx.estimated_total ? " (Est. Rs " + formatRsCompact(ctx.estimated_total) + ")" : "");
+        el("sched-cadence").value = ctx.cadence || "daily";
+        el("sched-time").value = ctx.scheduled_time || ctx.suggested_time || "13:00";
+        el("sched-date").value = ctx.scheduled_date || ctx.target_date || tomorrowIsoDate();
+        schedSelectedDays = Array.isArray(ctx.days_of_week) && ctx.days_of_week.length > 0 ? ctx.days_of_week.slice() : [0, 2, 4];
+        el("sched-pre-dispatch").checked = ctx.require_pre_dispatch_confirmation !== false;
+        renderWeekdayButtons();
+        syncScheduleModalFields();
+        el("schedule-modal").classList.remove("hidden");
+      }
+
+      el("sched-modal-form").addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        if (!state.schedModalCtx) return;
+        showBanner("sched-modal-error", "");
+        showBanner("sched-modal-warning", "");
+        const cad = el("sched-cadence").value;
+        const timeVal = el("sched-time").value;
+        const dateVal = el("sched-date").value;
+        const reqPre = Boolean(el("sched-pre-dispatch").checked);
+        const tz = (Intl && Intl.DateTimeFormat().resolvedOptions().timeZone) || "Asia/Kolkata";
+        if (cad === "weekly_custom" && schedSelectedDays.length === 0) {
+          showBanner("sched-modal-error", "Select at least one weekday.");
+          return;
+        }
+        if (cad === "one_time" && !dateVal) {
+          showBanner("sched-modal-error", "Select a delivery date.");
+          return;
+        }
+        const btn = el("sched-modal-save-btn");
+        btn.disabled = true;
+        try {
+          let saved = null;
+          if (state.schedModalCtx.scheduleId) {
+            const body = {
+              cadence: cad,
+              scheduled_time: timeVal,
+              days_of_week: cad === "weekly_custom" ? schedSelectedDays : [],
+              scheduled_date: cad === "one_time" ? dateVal : null,
+              timezone: tz,
+              require_pre_dispatch_confirmation: reqPre
+            };
+            saved = await apiFetch("/api/smart/schedules/" + encodeURIComponent(state.schedModalCtx.scheduleId), {
+              method: "PATCH",
+              body: JSON.stringify(body)
+            });
+          } else {
+            const body = {
+              items: (state.schedModalCtx.items || []).map((it) => ({
+                dish_id: it.dish_id || it.item_id,
+                quantity: Number(it.quantity || 1)
+              })),
+              cadence: cad,
+              scheduled_time: timeVal,
+              days_of_week: cad === "weekly_custom" ? schedSelectedDays : [],
+              scheduled_date: cad === "one_time" ? dateVal : null,
+              timezone: tz,
+              require_pre_dispatch_confirmation: reqPre
+            };
+            saved = await apiFetch("/api/smart/schedules", {
+              method: "POST",
+              body: JSON.stringify(body)
+            });
+          }
+          el("schedule-modal").classList.add("hidden");
+          showBanner("sched-success", saved.warning ? "Saved with note: " + saved.warning : "Schedule saved: " + saved.cadence_label);
+          await refreshSchedules();
+          applyRoute("scheduled");
+        } catch (err) {
+          showBanner("sched-modal-error", err.message || "Could not save schedule.");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.querySelectorAll("[data-sched-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.schedTab = btn.getAttribute("data-sched-tab");
+          document.querySelectorAll("[data-sched-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+          refreshSchedules();
+        });
+      });
+
+      el("genie-open-scheduled-btn").addEventListener("click", () => applyRoute("scheduled"));
+      el("genie-open-diet-btn").addEventListener("click", () => applyRoute("diet"));
+      el("sched-new-via-genie-btn").addEventListener("click", () => {
+        applyRoute("genie");
+        el("chat-input").value = "Schedule my daily lunch at 1:00 PM";
+        el("chat-input").focus();
+      });
+      el("sched-empty-genie-btn").addEventListener("click", () => {
+        applyRoute("genie");
+        el("chat-input").value = "Schedule dinner for Saturday at 8 PM";
+        el("chat-input").focus();
+      });
+
+      async function refreshSchedules() {
+        showBanner("sched-error", "");
+        el("sched-loading").classList.remove("hidden");
+        try {
+          const data = await apiFetch("/api/smart/schedules?status=" + encodeURIComponent(state.schedTab));
+          state.schedules = Array.isArray(data.schedules) ? data.schedules : [];
+          renderSchedules();
+        } catch (err) {
+          showBanner("sched-error", err.message || "Could not load scheduled orders.");
+        } finally {
+          el("sched-loading").classList.add("hidden");
+        }
+      }
+
+      function renderSchedules() {
+        const list = el("sched-list");
+        const empty = el("sched-empty");
+        clearNode(list);
+        if (!state.schedules || state.schedules.length === 0) {
+          empty.classList.remove("hidden");
+          return;
+        }
+        empty.classList.add("hidden");
+        state.schedules.forEach((s) => {
+          const card = makeEl("div", "panel sched-card");
+          const top = makeEl("div", "cart-rest");
+          top.style.marginBottom = "0";
+          top.appendChild(makeEl("span", "", s.restaurant_name));
+          const stCls = s.status === "cancelled" ? "badge-closed" : s.status === "paused" ? "badge-amber" : s.status === "pending_confirmation" ? "badge-accent" : "badge-open";
+          top.appendChild(makeEl("span", "badge " + stCls, String(s.status).replace(/_/g, " ")));
+          card.appendChild(top);
+
+          card.appendChild(makeEl("div", "cart-item-sub", s.cadence_label + " · " + s.meal_slot + " · Est. Rs " + formatRsCompact(s.estimated_total)));
+          if (s.next_run_at) {
+            card.appendChild(makeEl("div", "cart-item-sub", "Next run: " + new Date(s.next_run_at).toLocaleString()));
+          }
+          const itemsSummary = (s.items || []).map((it) => it.quantity + "× " + it.dish_name).join(", ");
+          card.appendChild(makeEl("div", "", itemsSummary));
+
+          const preWrap = makeEl("label", "toggle-row");
+          const preChk = document.createElement("input");
+          preChk.type = "checkbox";
+          preChk.checked = Boolean(s.require_pre_dispatch_confirmation);
+          preChk.disabled = s.status === "cancelled" || s.status === "completed";
+          preChk.addEventListener("change", async () => {
+            try {
+              await apiFetch("/api/smart/schedules/" + encodeURIComponent(s.id), {
+                method: "PATCH",
+                body: JSON.stringify({ require_pre_dispatch_confirmation: preChk.checked })
+              });
+              showBanner("sched-success", "Pre-dispatch confirmation " + (preChk.checked ? "enabled." : "disabled."));
+              refreshSchedules();
+            } catch (err) {
+              showBanner("sched-error", err.message || "Could not update toggle.");
+            }
+          });
+          preWrap.appendChild(preChk);
+          preWrap.appendChild(makeEl("span", "", "Pre-dispatch confirmation check"));
+          card.appendChild(preWrap);
+
+          if (s.status !== "cancelled" && s.status !== "completed") {
+            const acts = makeEl("div", "sched-actions");
+            if (s.status === "pending_confirmation") {
+              const cfBtn = makeEl("button", "btn btn-yes btn-xs", "Confirm dispatch");
+              cfBtn.type = "button";
+              cfBtn.addEventListener("click", async () => {
+                await apiFetch("/api/smart/schedules/" + encodeURIComponent(s.id) + "/confirm", { method: "POST" });
+                refreshSchedules();
+              });
+              acts.appendChild(cfBtn);
+            }
+            const pauseBtn = makeEl("button", "btn btn-secondary btn-xs", s.status === "paused" ? "Resume" : "Pause");
+            pauseBtn.type = "button";
+            pauseBtn.addEventListener("click", async () => {
+              await apiFetch("/api/smart/schedules/" + encodeURIComponent(s.id) + "/toggle-pause", { method: "POST" });
+              refreshSchedules();
+            });
+            acts.appendChild(pauseBtn);
+
+            if (s.cadence !== "one_time") {
+              const skipBtn = makeEl("button", "btn btn-secondary btn-xs", "Skip next");
+              skipBtn.type = "button";
+              skipBtn.addEventListener("click", async () => {
+                await apiFetch("/api/smart/schedules/" + encodeURIComponent(s.id) + "/skip", { method: "POST" });
+                showBanner("sched-success", "Skipped next occurrence.");
+                refreshSchedules();
+              });
+              acts.appendChild(skipBtn);
+            }
+
+            const editBtn = makeEl("button", "btn btn-secondary btn-xs", "Edit");
+            editBtn.type = "button";
+            editBtn.addEventListener("click", () => {
+              openScheduleModal({
+                scheduleId: s.id,
+                restaurant_name: s.restaurant_name,
+                items: s.items,
+                cadence: s.cadence,
+                scheduled_time: s.scheduled_time,
+                scheduled_date: s.scheduled_date,
+                days_of_week: s.days_of_week,
+                estimated_total: s.estimated_total,
+                require_pre_dispatch_confirmation: s.require_pre_dispatch_confirmation
+              });
+            });
+            acts.appendChild(editBtn);
+
+            const cancelBtn = makeEl("button", "btn btn-no btn-xs", "Cancel");
+            cancelBtn.type = "button";
+            cancelBtn.addEventListener("click", async () => {
+              await apiFetch("/api/smart/schedules/" + encodeURIComponent(s.id), { method: "DELETE" });
+              showBanner("sched-success", "Schedule cancelled.");
+              refreshSchedules();
+            });
+            acts.appendChild(cancelBtn);
+            card.appendChild(acts);
+          }
+          list.appendChild(card);
+        });
+      }
+
+      /* --- Diet & Body-Weight Meal Planner --- */
+      function setDietMode(mode) {
+        state.dietMode = mode;
+        el("diet-mode-macros").classList.toggle("active", mode === "macros");
+        el("diet-mode-weight").classList.toggle("active", mode === "body_weight");
+        el("diet-weight-panel").classList.toggle("hidden", mode !== "body_weight");
+      }
+
+      el("diet-mode-macros").addEventListener("click", () => setDietMode("macros"));
+      el("diet-mode-weight").addEventListener("click", () => setDietMode("body_weight"));
+
+      el("diet-calc-btn").addEventListener("click", async () => {
+        showBanner("diet-error", "");
+        const w = Number(el("diet-weight-val").value);
+        const unit = el("diet-weight-unit").value;
+        const goal = el("diet-goal").value;
+        if (!Number.isFinite(w) || w <= 0) {
+          showBanner("diet-error", "Enter a valid body weight (30–250 kg or 66–551 lbs).");
+          return;
+        }
+        try {
+          const calc = await apiFetch("/api/smart/diet/calculate", {
+            method: "POST",
+            body: JSON.stringify({ weight: w, unit: unit, goal: goal })
+          });
+          state.dietCalc = calc;
+          el("diet-target-protein").value = String(calc.target_protein_g);
+          el("diet-target-carbs").value = String(calc.target_carbs_g);
+          const sum = el("diet-calc-summary");
+          sum.textContent =
+            "Weight: " + calc.weight_kg + " kg (" + goal.replace(/_/g, " ") + ") → " +
+            "Protein " + calc.protein_g_min + "–" + calc.protein_g_max + "g, " +
+            "Carbs " + calc.carbs_g_min + "–" + calc.carbs_g_max + "g (~" + calc.estimated_calories + " kcal). " +
+            calc.disclaimer;
+          sum.classList.remove("hidden");
+        } catch (err) {
+          showBanner("diet-error", err.message || "Could not calculate macros.");
+        }
+      });
+
+      function buildMacroBar(label, actual, target, cls) {
+        const wrap = makeEl("div", "macro-bar-wrap");
+        const top = makeEl("div", "macro-bar-label");
+        const pct = target > 0 ? Math.min(100, Math.round((actual / target) * 100)) : 0;
+        top.appendChild(makeEl("span", "", label));
+        top.appendChild(makeEl("span", "", actual + "g / " + target + "g (" + pct + "%)"));
+        wrap.appendChild(top);
+        const track = makeEl("div", "macro-track");
+        const fill = makeEl("div", "macro-fill " + cls);
+        fill.style.width = pct + "%";
+        track.appendChild(fill);
+        wrap.appendChild(track);
+        return wrap;
+      }
+
+      function renderDietPlan(plan, container) {
+        clearNode(container);
+        if (!plan) return;
+        const t = plan.targets || {};
+        const tot = plan.totals || {};
+        const varInfo = plan.variance || {};
+
+        const head = makeEl("div", "cart-rest");
+        head.appendChild(makeEl("span", "", plan.plan_type === "single_meal" ? "Single-Meal Suggestions" : "Full-Day Meal Plan"));
+        head.appendChild(
+          makeEl(
+            "span",
+            "badge " + (varInfo.within_10_pct ? "badge-open" : "badge-amber"),
+            varInfo.within_10_pct ? "Within ±10%" : ("P " + varInfo.protein_pct + "% · C " + varInfo.carbs_pct + "%")
+          )
+        );
+        container.appendChild(head);
+
+        container.appendChild(buildMacroBar("Protein", tot.protein_g || 0, t.protein_g || 1, "protein"));
+        container.appendChild(buildMacroBar("Carbs", tot.carbs_g || 0, t.carbs_g || 1, "carbs"));
+        container.appendChild(makeEl("div", "muted-note", "Calories: ~" + (tot.calories || 0) + " kcal · Fat: " + (tot.fat_g || 0) + "g · Est. total: Rs " + formatRsCompact(tot.price || "0")));
+
+        const spacer = makeEl("div");
+        spacer.style.height = "10px";
+        container.appendChild(spacer);
+
+        if (plan.plan_type === "single_meal") {
+          (plan.single_options || []).forEach((d) => {
+            const c = makeEl("div", "meal-plan-card");
+            const row = makeEl("div", "cart-rest");
+            row.style.marginBottom = "0";
+            row.appendChild(makeEl("span", "", d.name + " · Rs " + formatRsCompact(d.price)));
+            row.appendChild(makeEl("span", "badge badge-open", d.nutrition.protein_g + "g P / " + d.nutrition.carbs_g + "g C"));
+            c.appendChild(row);
+            c.appendChild(makeEl("div", "cart-item-sub", d.restaurant_name + " · " + (d.nutrition.tags || []).join(", ")));
+            const acts = makeEl("div", "sched-actions");
+            const addBtn = makeEl("button", "btn btn-primary btn-xs", "Add to cart");
+            addBtn.type = "button";
+            addBtn.addEventListener("click", () => addDishToCart(d.item_id, addBtn));
+            acts.appendChild(addBtn);
+            c.appendChild(acts);
+            container.appendChild(c);
+          });
+        } else {
+          (plan.meals || []).forEach((m, idx) => {
+            const d = m.item;
+            const c = makeEl("div", "meal-plan-card");
+            const row = makeEl("div", "cart-rest");
+            row.style.marginBottom = "0";
+            row.appendChild(makeEl("span", "", m.meal_slot.toUpperCase() + ": " + m.quantity + "× " + d.name));
+            row.appendChild(makeEl("span", "badge badge-accent", m.subtotal_protein_g + "g P · " + m.subtotal_carbs_g + "g C"));
+            c.appendChild(row);
+            c.appendChild(makeEl("div", "cart-item-sub", d.restaurant_name + " · Rs " + formatRsCompact(m.subtotal_price) + " · ~" + m.subtotal_calories + " kcal"));
+            const acts = makeEl("div", "sched-actions");
+            const addBtn = makeEl("button", "btn btn-primary btn-xs", "Add to cart");
+            addBtn.type = "button";
+            addBtn.addEventListener("click", () => addDishToCart(d.item_id, addBtn));
+            acts.appendChild(addBtn);
+            if (Array.isArray(m.alternatives) && m.alternatives.length > 0) {
+              const swapBtn = makeEl("button", "btn btn-secondary btn-xs", "Swap dish");
+              swapBtn.type = "button";
+              swapBtn.addEventListener("click", () => {
+                const nextAlt = m.alternatives.shift();
+                m.alternatives.push(m.item);
+                m.item = nextAlt;
+                m.subtotal_protein_g = nextAlt.nutrition.protein_g * m.quantity;
+                m.subtotal_carbs_g = nextAlt.nutrition.carbs_g * m.quantity;
+                m.subtotal_fat_g = nextAlt.nutrition.fat_g * m.quantity;
+                m.subtotal_calories = nextAlt.nutrition.calories * m.quantity;
+                m.subtotal_price = String((Number(nextAlt.price) * m.quantity).toFixed(2));
+                plan.totals.protein_g = plan.meals.reduce((s, x) => s + x.subtotal_protein_g, 0);
+                plan.totals.carbs_g = plan.meals.reduce((s, x) => s + x.subtotal_carbs_g, 0);
+                plan.totals.fat_g = plan.meals.reduce((s, x) => s + x.subtotal_fat_g, 0);
+                plan.totals.calories = plan.meals.reduce((s, x) => s + x.subtotal_calories, 0);
+                plan.totals.price = plan.meals.reduce((s, x) => s + Number(x.subtotal_price), 0).toFixed(2);
+                const pPct = ((plan.totals.protein_g - plan.targets.protein_g) / Math.max(plan.targets.protein_g, 1)) * 100;
+                const cPct = ((plan.totals.carbs_g - plan.targets.carbs_g) / Math.max(plan.targets.carbs_g, 1)) * 100;
+                plan.variance = {
+                  protein_pct: Number(pPct.toFixed(1)),
+                  carbs_pct: Number(cPct.toFixed(1)),
+                  within_10_pct: Math.abs(pPct) <= 10 && Math.abs(cPct) <= 10
+                };
+                renderDietPlan(plan, container);
+              });
+              acts.appendChild(swapBtn);
+            }
+            const schedBtn = makeEl("button", "btn btn-secondary btn-xs", "Schedule meal");
+            schedBtn.type = "button";
+            schedBtn.addEventListener("click", () => {
+              const slotTime = m.meal_slot === "breakfast" ? "08:30" : m.meal_slot === "dinner" ? "20:00" : "13:00";
+              openScheduleModal({
+                restaurant_name: d.restaurant_name,
+                items: [{ dish_id: d.item_id, dish_name: d.name, quantity: m.quantity }],
+                cadence: "daily",
+                scheduled_time: slotTime,
+                estimated_total: m.subtotal_price
+              });
+            });
+            acts.appendChild(schedBtn);
+            c.appendChild(acts);
+            container.appendChild(c);
+          });
+        }
+
+        if (plan.meals && plan.meals.length > 0) {
+          const firstMeal = plan.meals[0];
+          const planActs = makeEl("div", "sched-actions");
+          const convBtn = makeEl("button", "btn btn-primary btn-sm", "Convert plan to recurring schedule");
+          convBtn.type = "button";
+          convBtn.addEventListener("click", () => {
+            openScheduleModal({
+              restaurant_name: firstMeal.item.restaurant_name,
+              items: [{ dish_id: firstMeal.item.item_id, dish_name: firstMeal.item.name, quantity: firstMeal.quantity }],
+              cadence: "daily",
+              scheduled_time: "13:00",
+              estimated_total: firstMeal.subtotal_price
+            });
+          });
+          planActs.appendChild(convBtn);
+          container.appendChild(planActs);
+        }
+
+        const disc = makeEl("p", "muted-note", plan.disclaimer || "Macro estimates are general nutritional guidelines, not medical advice.");
+        disc.style.marginTop = "8px";
+        disc.style.fontSize = "12px";
+        container.appendChild(disc);
+      }
+
+      el("diet-generate-btn").addEventListener("click", async () => {
+        showBanner("diet-error", "");
+        showBanner("diet-success", "");
+        const p = parseInt(el("diet-target-protein").value, 10);
+        const c = parseInt(el("diet-target-carbs").value, 10);
+        if (!Number.isFinite(p) || p <= 0 || !Number.isFinite(c) || c <= 0) {
+          showBanner("diet-error", "Protein and carb targets must be positive integers.");
+          return;
+        }
+        el("diet-plan-loading").classList.remove("hidden");
+        clearNode(el("diet-plan-output"));
+        try {
+          const body = {
+            target_protein_g: p,
+            target_carbs_g: c,
+            plan_type: el("diet-plan-type").value,
+            input_mode: state.dietMode,
+            goal: el("diet-goal").value,
+            weight_unit: el("diet-weight-unit").value
+          };
+          if (state.dietMode === "body_weight" && state.dietCalc) {
+            body.weight_kg = state.dietCalc.weight_kg;
+          }
+          const plan = await apiFetch("/api/smart/diet/match", {
+            method: "POST",
+            body: JSON.stringify(body)
+          });
+          state.dietPlan = plan;
+          renderDietPlan(plan, el("diet-plan-output"));
+          showBanner("diet-success", "Meal plan generated and targets saved.");
+        } catch (err) {
+          showBanner("diet-error", err.message || "Could not generate meal plan.");
+        } finally {
+          el("diet-plan-loading").classList.add("hidden");
+        }
+      });
+
+      async function loadDietProfile() {
+        try {
+          const data = await apiFetch("/api/smart/diet/profile");
+          const prof = data && data.profile;
+          if (!prof) return;
+          el("diet-target-protein").value = String(prof.target_protein_g);
+          el("diet-target-carbs").value = String(prof.target_carbs_g);
+          if (prof.goal) el("diet-goal").value = prof.goal;
+          if (prof.weight_kg) el("diet-weight-val").value = String(prof.weight_kg);
+        } catch (_e) { /* optional */ }
+      }
+
+      /* --- Inline Genie Smart Cards --- */
+      function buildInlineSmartCard(assist) {
+        if (!assist || !assist.kind) return null;
+        const wrap = makeEl("div", "inline-smart-card");
+
+        if (assist.kind === "diet_plan" && assist.plan) {
+          renderDietPlan(assist.plan, wrap);
+          return wrap;
+        }
+
+        if (assist.kind === "history_first" || assist.kind === "schedule_draft") {
+          const hist = assist.history || {};
+          const parsed = assist.parsed || null;
+          const titleRow = makeEl("div", "inline-smart-title");
+          titleRow.appendChild(
+            makeEl(
+              "span",
+              "",
+              hist.has_history ? "History-First Recommendations (" + (hist.meal_slot || "meal") + ")" : "Popular Safe Picks (" + (hist.meal_slot || "meal") + ")"
+            )
+          );
+          if (parsed && parsed.cadence) {
+            titleRow.appendChild(makeEl("span", "badge badge-accent", parsed.cadence.replace(/_/g, " ")));
+          }
+          wrap.appendChild(titleRow);
+
+          const recs = Array.isArray(hist.recommendations) ? hist.recommendations : [];
+          recs.forEach((rec) => {
+            const row = makeEl("div", "reorder-row");
+            const top = makeEl("div", "reorder-row-top");
+            top.appendChild(makeEl("span", "", rec.restaurant_name + " · Rs " + formatRsCompact(rec.estimated_total)));
+            top.appendChild(makeEl("span", "badge " + (rec.is_open ? "badge-open" : "badge-closed"), rec.is_open ? "Open" : "Closed"));
+            row.appendChild(top);
+            const itStr = (rec.items || []).map((it) => it.quantity + "× " + it.dish_name).join(", ");
+            row.appendChild(makeEl("div", "cart-item-sub", itStr + (rec.order_count > 0 ? " · ordered " + rec.order_count + "×" : "")));
+
+            const acts = makeEl("div", "sched-actions");
+            const againBtn = makeEl("button", "btn btn-primary btn-xs", "Order Again");
+            againBtn.type = "button";
+            againBtn.addEventListener("click", async () => {
+              if (rec.items && rec.items[0]) {
+                await addDishToCart(rec.items[0].dish_id, againBtn);
+                openCartDrawer();
+              }
+            });
+            acts.appendChild(againBtn);
+
+            const schedBtn = makeEl("button", "btn btn-secondary btn-xs", "Use for This Schedule");
+            schedBtn.type = "button";
+            schedBtn.addEventListener("click", () => {
+              openScheduleModal({
+                restaurant_name: rec.restaurant_name,
+                items: rec.items,
+                cadence: (parsed && parsed.cadence) || "daily",
+                suggested_time: (parsed && parsed.suggested_time) || "13:00",
+                target_date: parsed && parsed.target_date,
+                days_of_week: (parsed && parsed.days_of_week) || [],
+                estimated_total: rec.estimated_total
+              });
+            });
+            acts.appendChild(schedBtn);
+            row.appendChild(acts);
+            wrap.appendChild(row);
+          });
+
+          const browseBtn = makeEl("button", "btn btn-ghost btn-xs", "Browse New Options →");
+          browseBtn.type = "button";
+          browseBtn.style.alignSelf = "flex-start";
+          browseBtn.addEventListener("click", () => applyRoute("food"));
+          wrap.appendChild(browseBtn);
+          return wrap;
+        }
+        return null;
+      }
+
       /* --- Controls --- */
       el("chat-form").addEventListener("submit", (evt) => {
         evt.preventDefault();
@@ -4210,4 +5844,5 @@
     })();
   </script>
 </body>
+
 </html>

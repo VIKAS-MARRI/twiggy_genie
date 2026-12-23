@@ -238,3 +238,43 @@ CREATE INDEX IF NOT EXISTS idx_genie_conversations_user_updated
 
 CREATE INDEX IF NOT EXISTS idx_genie_messages_conv_created
     ON genie_messages (conversation_id, created_at ASC, id ASC);
+
+-- 12. scheduled_orders (one-time & recurring delivery schedules)
+CREATE TABLE IF NOT EXISTS scheduled_orders (
+    id                               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id                          UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    restaurant_id                    TEXT NOT NULL REFERENCES restaurants(id) ON DELETE RESTRICT,
+    restaurant_name                  TEXT NOT NULL,
+    items                            JSONB NOT NULL,
+    cadence                          TEXT NOT NULL CHECK (cadence IN ('one_time', 'daily', 'weekly_custom')),
+    days_of_week                     SMALLINT[] NOT NULL DEFAULT '{}',
+    scheduled_time                   TEXT NOT NULL,
+    scheduled_date                   DATE,
+    meal_slot                        TEXT NOT NULL CHECK (meal_slot IN ('breakfast', 'lunch', 'snack', 'dinner')),
+    timezone                         TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+    require_pre_dispatch_confirmation BOOLEAN NOT NULL DEFAULT TRUE,
+    status                           TEXT NOT NULL DEFAULT 'active'
+                                     CHECK (status IN ('active', 'paused', 'pending_confirmation', 'cancelled', 'completed')),
+    estimated_total                  NUMERIC(10, 2) NOT NULL CHECK (estimated_total >= 0),
+    next_run_at                      TIMESTAMPTZ,
+    skipped_dates                    DATE[] NOT NULL DEFAULT '{}',
+    created_at                       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at                       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_orders_user_status
+    ON scheduled_orders (user_id, status, next_run_at ASC);
+
+-- 13. diet_profiles (macro targets & body-weight meal planner preferences)
+CREATE TABLE IF NOT EXISTS diet_profiles (
+    user_id          UUID PRIMARY KEY REFERENCES users(id) ON DELETE RESTRICT,
+    input_mode       TEXT NOT NULL CHECK (input_mode IN ('macros', 'body_weight')),
+    weight_kg        NUMERIC(5, 2) CHECK (weight_kg IS NULL OR (weight_kg >= 30 AND weight_kg <= 250)),
+    weight_unit      TEXT NOT NULL DEFAULT 'kg' CHECK (weight_unit IN ('kg', 'lbs')),
+    goal             TEXT NOT NULL DEFAULT 'maintenance' CHECK (goal IN ('weight_loss', 'maintenance', 'muscle_gain')),
+    target_protein_g INTEGER NOT NULL CHECK (target_protein_g > 0),
+    target_carbs_g   INTEGER NOT NULL CHECK (target_carbs_g > 0),
+    target_calories  INTEGER CHECK (target_calories IS NULL OR target_calories > 0),
+    target_fat_g     INTEGER CHECK (target_fat_g IS NULL OR target_fat_g > 0),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);

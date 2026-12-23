@@ -55,12 +55,14 @@ from db import close_pool, get_connection
 from genie import ensure_genie_tables, register_genie_routes
 from mcp_server import create_mcp_route, mcp_lifespan
 from orders import register_order_routes
+from smart_features import ensure_smart_tables, register_smart_routes
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_cart_constraint_columns()
     ensure_genie_tables()
+    ensure_smart_tables()
     try:
         async with mcp_lifespan():
             yield
@@ -632,4 +634,5 @@ def create_eval_token(payload: EvalTokenRequest, request: Request) -> EvalTokenR
 app.include_router(register_routes(get_current_user))
 app.include_router(register_order_routes(get_current_user))
 app.include_router(register_genie_routes(get_current_user))
+app.include_router(register_smart_routes(get_current_user))
 app.router.routes.append(create_mcp_route())

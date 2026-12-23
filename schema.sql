@@ -211,6 +211,7 @@ CREATE TABLE IF NOT EXISTS genie_conversations (
     pinned_provider          TEXT,
     pinned_model             TEXT,
     last_shown_items         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    last_was_refusal         BOOLEAN NOT NULL DEFAULT FALSE,
     created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );

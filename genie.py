@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS genie_conversations (
     pinned_provider          TEXT,
     pinned_model             TEXT,
     last_shown_items         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    last_was_refusal         BOOLEAN NOT NULL DEFAULT FALSE,
     created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -135,6 +136,7 @@ ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_category TEXT;
 ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS pinned_provider TEXT;
 ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS pinned_model TEXT;
 ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS last_shown_items JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS last_was_refusal BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS genie_messages (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -391,7 +393,7 @@ _ETA_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 _PRICE_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(?:under|below|max(?:imum)?|at\s+most|less\s+than|within|budget(?:\s+of)?)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\b",
+        r"\b(?:under|below|max(?:imum)?|at\s+most|less\s+than|with\s*in|budget(?:\s+of)?)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\b",
         re.I,
     ),
     re.compile(
@@ -484,19 +486,39 @@ def is_hinglish_message(text: str) -> bool:
     return bool(_HINGLISH_WORD_RE.search(text))
 
 
+_URDU_ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
+_CASUAL_BHAI_RE = re.compile(r"\s*,?\s*\bbhai\b\s*,?\s*", re.I)
+
+
+def sanitize_bot_tone(text: str) -> str:
+    """Keep bot replies neutral and friendly by removing casual 'bhai'."""
+    if not text or not isinstance(text, str):
+        return text
+    cleaned = _CASUAL_BHAI_RE.sub(" ", text)
+    cleaned = re.sub(r"\s+([.!?,;:])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
+
+
 def is_wrong_script_reply(user_message: str, reply_text: str) -> bool:
-    """Return True when an English prompt received a Hinglish or Devanagari reply."""
+    """Return True when reply script/language mismatches the user's latest message.
+
+    Never allows Devanagari or Urdu/Arabic script unless the user typed it, and
+    never allows Hinglish replies to English messages.
+    """
     if not user_message or not reply_text:
         return False
-    if not is_hinglish_message(user_message) and is_hinglish_message(reply_text):
-        return True
     if not _DEVANAGARI_RE.search(user_message) and _DEVANAGARI_RE.search(reply_text):
+        return True
+    if not _URDU_ARABIC_RE.search(user_message) and _URDU_ARABIC_RE.search(reply_text):
+        return True
+    if not is_hinglish_message(user_message) and is_hinglish_message(reply_text):
         return True
     return False
 
 
 _CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("dessert", re.compile(r"\b(?:desserts?|sweets?|mithai|ice\s+cream)\b", re.I)),
+    ("dessert", re.compile(r"\b(?:desserts?|sweets?|mithai|meetha|mitha|ice\s+cream)\b", re.I)),
     ("biryani", re.compile(r"\bbiryanis?\b", re.I)),
     ("south indian", re.compile(r"\bsouth\s+indian\b", re.I)),
     ("north indian", re.compile(r"\bnorth\s+indian\b", re.I)),
@@ -510,6 +532,23 @@ _CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("curry", re.compile(r"\bcurr(?:y|ies)\b", re.I)),
     ("fried rice", re.compile(r"\bfried\s+rice\b", re.I)),
 )
+_CATEGORY_TO_CUISINE: dict[str, str] = {
+    "dessert": "Desserts",
+    "biryani": "Biryani",
+    "south indian": "South Indian",
+    "north indian": "North Indian",
+    "chinese": "Chinese",
+    "street food": "Street Food",
+    "healthy": "Healthy",
+    "seafood": "Seafood",
+}
+
+
+def category_to_cuisine(category: str | None) -> str | None:
+    """Map an extracted category to canonical restaurants.cuisine value."""
+    if not category:
+        return None
+    return _CATEGORY_TO_CUISINE.get(category.strip().lower())
 _NEW_REQUEST_MARKER_RE = re.compile(
     r"\b(?:forget|instead|switch\s+to|new\s+order|start\s+over|different\s+order|never\s*mind|actually\s+i\s+want)\b",
     re.I,
@@ -749,6 +788,204 @@ def format_last_shown_items_context(shown_items: list[dict[str, Any]]) -> str:
             f"{it.get('veg_type')} | spice={it.get('spice_level')} | allergens={it.get('allergens', [])}"
         )
     return "\n".join(lines)
+
+
+_RECIPE_GUESS_RE = re.compile(
+    r"\b(made\s+with\s+(?:dairy|milk|ghee|curd|cream|butter)|contains?\s+(?:ghee|curd)|"
+    r"non[-\s]?veg\s+diet\s*(?:violation|mismatch)?|doesn't\s+fit\s+a\s+non[-\s]?veg\s+diet|"
+    r"gh[ei]+\s+aur\s+dahi|dahi\s+aur\s+ghee)\b",
+    re.I,
+)
+_VAGUE_ORDER_IT_RE = re.compile(
+    r"^(?:(?:it(?:'?s)?\s+)?fine[\s,]*)?(?:just\s+|please\s+|go\s+ahead\s+(?:and\s+)?)?(?:order|add|book|get)\s+(?:it|that|one)$",
+    re.I,
+)
+_CATALOG_DISH_NAMES_CACHE: set[str] | None = None
+
+
+def _get_catalog_dish_names() -> set[str]:
+    """Lazily load lowercased dish names from dishes.json for grounding checks."""
+    global _CATALOG_DISH_NAMES_CACHE
+    if _CATALOG_DISH_NAMES_CACHE is not None:
+        return _CATALOG_DISH_NAMES_CACHE
+    names: set[str] = set()
+    dishes_path = Path(__file__).resolve().parent / "data" / "twiggy_genie_v1" / "dishes.json"
+    if dishes_path.exists():
+        try:
+            raw = json.loads(dishes_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                for row in raw:
+                    if isinstance(row, dict) and isinstance(row.get("name"), str):
+                        n = row["name"].strip().lower()
+                        # Strip size suffix like "(Regular)" for substring checks.
+                        base = re.sub(r"\s*\([^)]*\)\s*$", "", n).strip()
+                        if len(base) >= 5:
+                            names.add(base)
+                        if len(n) >= 5:
+                            names.add(n)
+        except Exception:
+            pass
+    _CATALOG_DISH_NAMES_CACHE = names
+    return names
+
+
+def render_options_list(
+    shown_items: list[dict[str, Any]],
+    *,
+    header: str | None = None,
+) -> str:
+    """Render a grounded numbered options list strictly from tool results."""
+    if not shown_items:
+        return "No matching safe dishes were returned by the menu search."
+    lines: list[str] = [header or "Here are safe options from current menus:"]
+    for idx, it in enumerate(shown_items[:8], start=1):
+        name = it.get("name") or it.get("id") or "Dish"
+        rest = it.get("restaurant_name") or it.get("restaurant_id") or ""
+        price = it.get("price") or ""
+        veg = it.get("veg_type") or ""
+        spice = it.get("spice_level")
+        algs = it.get("allergens") or []
+        meta: list[str] = []
+        if rest:
+            meta.append(str(rest))
+        if price:
+            meta.append(f"Rs {price}")
+        if veg:
+            meta.append(str(veg))
+        if spice is not None:
+            meta.append(f"spice {spice}")
+        meta.append(f"allergens: {', '.join(algs) if algs else 'none'}")
+        lines.append(f"{idx}. {name} — " + " | ".join(meta))
+    lines.append("Which numbered option would you like to add?")
+    return "\n".join(lines)
+
+
+def find_ungrounded_dish_mentions(
+    reply_text: str,
+    shown_items: list[dict[str, Any]],
+    *,
+    catalog_dish_names: set[str] | None = None,
+) -> list[str]:
+    """Return sorted dish names mentioned in reply_text that never appeared in shown_items."""
+    if not reply_text or not reply_text.strip():
+        return []
+    low = reply_text.lower()
+    allowed_names: set[str] = set()
+    for it in shown_items:
+        n = str(it.get("name") or "").strip().lower()
+        if n:
+            allowed_names.add(n)
+            base = re.sub(r"\s*\([^)]*\)\s*$", "", n).strip()
+            if base:
+                allowed_names.add(base)
+
+    candidates = catalog_dish_names if catalog_dish_names is not None else _get_catalog_dish_names()
+    found: set[str] = set()
+    for cand in sorted(candidates, key=len, reverse=True):
+        c_low = cand.strip().lower()
+        if not c_low or len(c_low) < 5:
+            continue
+        if c_low in allowed_names:
+            continue
+        # Skip if candidate is a substring of any allowed dish name.
+        if any(c_low in a for a in allowed_names):
+            continue
+        if re.search(rf"\b{re.escape(c_low)}\b", low):
+            found.add(c_low)
+    return sorted(found)
+
+
+def format_data_refusal(
+    *,
+    query_label: str,
+    city: str | None = None,
+    allergens: list[str] | None = None,
+    max_total: Decimal | None = None,
+    max_eta: int | None = None,
+    alternatives: list[dict[str, Any]] | None = None,
+) -> str:
+    """Build a strictly data-driven refusal message (no recipe guesses) with real alternatives."""
+    adjectives: list[str] = []
+    for alg in (allergens or []):
+        label = _ALLERGEN_CHIP_LABELS.get(alg, f"{alg.replace('_', ' ')}-free").lower()
+        if label not in adjectives:
+            adjectives.append(label)
+    desc = " ".join(adjectives + [query_label.strip()]).strip() if query_label else "matching dish"
+    msg = f"No {desc} is available on menus"
+    if city:
+        msg += f" in {city}"
+    limits: list[str] = []
+    if max_total is not None:
+        limits.append(f"Rs {_fmt_rupees_short(max_total)}")
+    if max_eta is not None:
+        limits.append(f"{int(max_eta)} min")
+    if limits:
+        msg += " under your limits (" + ", ".join(limits) + ")"
+    msg += "."
+    if alternatives:
+        msg += "\n\n" + render_options_list(
+            alternatives, header="Here are safe alternatives from current menus under your limits:"
+        )
+    return msg
+
+
+def is_vague_order_it_followup(text: str) -> bool:
+    """Return True for vague post-refusal follow-ups like 'it fine order it'."""
+    if not text or not isinstance(text, str):
+        return False
+    norm = re.sub(r"[.!]+", "", text.strip().lower()).strip()
+    return bool(norm) and bool(_VAGUE_ORDER_IT_RE.fullmatch(norm))
+
+
+def post_refusal_clarify_question(shown_items: list[dict[str, Any]]) -> str:
+    """Return exactly ONE question asking which listed option the user means."""
+    if shown_items:
+        names = ", ".join(
+            f"{it.get('index', i + 1)}. {it.get('name')}"
+            for i, it in enumerate(shown_items[:4])
+        )
+        return f"Which listed option would you like me to add ({names})?"
+    return "Which available dish from the menu would you like me to search for?"
+
+
+def ground_reply_to_tool_results(
+    reply_text: str,
+    shown_items: list[dict[str, Any]],
+    *,
+    user_message: str,
+    query_label: str | None = None,
+    catalog_dish_names: set[str] | None = None,
+    city: str | None = None,
+    allergens: list[str] | None = None,
+    max_total: Decimal | None = None,
+    max_eta: int | None = None,
+    alternatives: list[dict[str, Any]] | None = None,
+) -> str:
+    """Enforce grounding, neutral tone, and script fidelity in code."""
+    cleaned = sanitize_bot_tone(reply_text or "")
+    bad_script = is_wrong_script_reply(user_message, cleaned)
+    recipe_guess = bool(_RECIPE_GUESS_RE.search(cleaned))
+    ungrounded = find_ungrounded_dish_mentions(
+        cleaned, shown_items, catalog_dish_names=catalog_dish_names
+    )
+    menu_question_instead_of_options = (
+        bool(shown_items)
+        and "?" in cleaned
+        and not any(str(it.get("name") or "").lower() in cleaned.lower() for it in shown_items if it.get("name"))
+    )
+
+    if bad_script or recipe_guess or ungrounded or menu_question_instead_of_options:
+        if shown_items:
+            return render_options_list(shown_items)
+        return format_data_refusal(
+            query_label=query_label or "matching option",
+            city=city,
+            allergens=allergens,
+            max_total=max_total,
+            max_eta=max_eta,
+            alternatives=alternatives,
+        )
+    return cleaned
 
 
 def extract_chat_safety_constraints(user_message: str) -> tuple[list[str], str | None]:
@@ -2342,9 +2579,10 @@ def _build_system_prompt(
         "`search_restaurants` or `get_menu` with the same parameters in the same turn. Tool results "
         "are capped to top matches; pass targeted filters (`q`, `cuisine`, `max_price`, `spice_max`, "
         "`exclude_allergens`) when calling a tool.\n"
-        "7. Default strictly to clear, natural English. ONLY reply in Hinglish if the user's message "
-        "clearly contains Hindi/Hinglish words (e.g., kuch, khana, bhai, yaar, kar do, batao, accha, "
-        "chahiye). Never switch to Hinglish on an English request.\n"
+        "7. Default strictly to clear, natural English in a neutral, friendly tone. ONLY reply "
+        "in Hinglish if the user's message clearly contains Romanised Hindi words (e.g., kuch, "
+        "khana, yaar, kar do, batao, accha, chahiye). Never output Devanagari or Urdu script unless "
+        "the user typed it, and never speculate about dish recipes or ingredients.\n"
         "8. You cannot place orders directly. Always present the preview summary (items, exact "
         "total, ETA, delivery address, warnings) and ask the user to reply 'yes' to confirm or "
         "'no' to cancel.\n"
@@ -2406,7 +2644,7 @@ def _create_or_load_conversation(
                                session_allergens, session_diet,
                                session_max_total, session_max_eta,
                                session_category, pinned_provider, pinned_model,
-                               last_shown_items
+                               last_shown_items, last_was_refusal
                         FROM genie_conversations
                         WHERE id = %s AND user_id = %s
                         """,
@@ -2433,6 +2671,7 @@ def _create_or_load_conversation(
                         "pinned_provider": row[11],
                         "pinned_model": row[12],
                         "last_shown_items": list(row[13] or []) if isinstance(row[13], list) else [],
+                        "last_was_refusal": bool(row[14]),
                     }
 
                 cur.execute(
@@ -2458,7 +2697,27 @@ def _create_or_load_conversation(
                     "pinned_provider": None,
                     "pinned_model": None,
                     "last_shown_items": [],
+                    "last_was_refusal": False,
                 }
+
+
+def _update_last_was_refusal(
+    conversation_id: UUID,
+    user_id: UUID,
+    was_refusal: bool,
+) -> None:
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE genie_conversations
+                    SET last_was_refusal = %s,
+                        updated_at = now()
+                    WHERE id = %s AND user_id = %s
+                    """,
+                    (bool(was_refusal), conversation_id, user_id),
+                )
 
 
 def _update_session_safety_state(
@@ -3214,6 +3473,48 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             mcp_url = _mcp_url_provider()
             headers = {"Authorization": f"Bearer {raw_token}"}
 
+            # Post-refusal vague follow-up ("it fine order it") gets exactly ONE
+            # question naming real listed options and zero cart changes.
+            if not has_pending and conv.get("last_was_refusal") and is_vague_order_it_followup(user_message):
+                q_msg = post_refusal_clarify_question(prior_shown_items)
+                assistant_chunks.append(q_msg)
+                for chunk in split_sentences(q_msg):
+                    yield _sse_event("text", {"delta": chunk})
+                latency_ms = int((time.perf_counter() - start_time) * 1000)
+                await anyio.to_thread.run_sync(
+                    lambda: _save_message(
+                        conv_id,
+                        current_user.id,
+                        "assistant",
+                        {"text": q_msg},
+                        latency_ms=latency_ms,
+                        tool_calls_count=0,
+                        prompt_tokens=0,
+                        output_tokens=0,
+                        total_tokens=0,
+                        model="none",
+                        provider="none",
+                    )
+                )
+                yield _sse_event(
+                    "done",
+                    {
+                        "conversation_id": str(conv_id),
+                        "model": "none",
+                        "provider": "none",
+                        "llm_calls": 0,
+                        "latency_ms": latency_ms,
+                        "tool_calls_count": 0,
+                        "prompt_tokens": 0,
+                        "output_tokens": 0,
+                        "total_tokens": 0,
+                        "pending_confirmation": False,
+                        "pending_ack_required": False,
+                        "order_placed": False,
+                    },
+                )
+                return
+
             # HARD CODE GATE: A vague request gets EXACTLY ONE clarifying question
             # with zero tool calls, zero LLM calls, and zero cart changes.
             if not has_pending:
@@ -3668,8 +3969,19 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         elif not streamed_any_text:
                                             joined = llm_res.text.strip()
                                             if joined:
-                                                assistant_chunks.append(joined)
-                                                for chunk in split_sentences(joined):
+                                                grounded = ground_reply_to_tool_results(
+                                                    joined,
+                                                    prior_shown_items,
+                                                    user_message=user_message,
+                                                    query_label=new_session_category or "matching option",
+                                                    city=current_user.city,
+                                                    allergens=effective_allergens,
+                                                    max_total=new_session_max_total,
+                                                    max_eta=new_session_max_eta,
+                                                    alternatives=prior_shown_items if not prior_shown_items else None,
+                                                )
+                                                assistant_chunks.append(grounded)
+                                                for chunk in split_sentences(grounded):
                                                     yield _sse_event("text", {"delta": chunk})
                                         break
 
@@ -3833,6 +4145,34 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                             conv_id, current_user.id, _si
                                                         )
                                                     )
+                                                    await anyio.to_thread.run_sync(
+                                                        lambda: _update_last_was_refusal(conv_id, current_user.id, False)
+                                                    )
+                                                elif tool_name == "search_restaurants" and isinstance(result_data, dict) and result_data.get("total") == 0:
+                                                    await anyio.to_thread.run_sync(
+                                                        lambda: _update_last_was_refusal(conv_id, current_user.id, True)
+                                                    )
+                                                    # Broader code-run search with SAME safety/limit constraints for real alternatives.
+                                                    alt_args: dict[str, Any] = {}
+                                                    if effective_allergens:
+                                                        alt_args["exclude_allergens"] = effective_allergens
+                                                    if new_session_max_total is not None:
+                                                        alt_args["max_price"] = str(new_session_max_total)
+                                                    if new_session_max_eta is not None:
+                                                        alt_args["max_eta"] = new_session_max_eta
+                                                    if call_args.get("q") or call_args.get("cuisine"):
+                                                        alt_data, alt_err = _parse_mcp_result(
+                                                            await session.call_tool("search_restaurants", alt_args)
+                                                        )
+                                                        if not alt_err:
+                                                            alt_items = extract_shown_items("search_restaurants", alt_data)
+                                                            if alt_items:
+                                                                prior_shown_items = alt_items
+                                                                await anyio.to_thread.run_sync(
+                                                                    lambda _ai=alt_items: _update_last_shown_items(
+                                                                        conv_id, current_user.id, _ai
+                                                                    )
+                                                                )
                                         elif tool_name == "add_to_cart":
                                             if not is_err:
                                                 added_to_cart_this_turn = True

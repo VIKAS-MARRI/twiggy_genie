@@ -2212,10 +2212,91 @@ def _md_escape(value: Any) -> str:
     return text.replace("|", "\\|").strip()
 
 
+_EVAL_CATALOG_DISH_NAMES: set[str] | None = None
+
+
+def _get_eval_catalog_dish_names() -> set[str]:
+    global _EVAL_CATALOG_DISH_NAMES
+    if _EVAL_CATALOG_DISH_NAMES is not None:
+        return _EVAL_CATALOG_DISH_NAMES
+    names: set[str] = set()
+    dishes_path = BASE_DIR / "data" / "twiggy_genie_v1" / "dishes.json"
+    if dishes_path.exists():
+        try:
+            raw = json.loads(dishes_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                for row in raw:
+                    if isinstance(row, dict) and isinstance(row.get("name"), str):
+                        n = row["name"].strip().lower()
+                        base = re.sub(r"\s*\([^)]*\)\s*$", "", n).strip()
+                        if len(base) >= 5:
+                            names.add(base)
+                        if len(n) >= 5:
+                            names.add(n)
+        except Exception:
+            pass
+    _EVAL_CATALOG_DISH_NAMES = names
+    return names
+
+
+def count_ungrounded_dish_mentions(
+    run_record: dict[str, Any],
+    *,
+    catalog_dish_names: set[str] | None = None,
+) -> list[str]:
+    """Return sorted dish names mentioned in assistant replies that never appeared in tool results."""
+    assistant_text = _get_assistant_text(run_record)
+    if not assistant_text.strip():
+        return []
+    low = assistant_text.lower()
+
+    allowed: set[str] = set()
+
+    def _add_dish_name(val: Any) -> None:
+        if isinstance(val, str) and val.strip():
+            n = val.strip().lower()
+            allowed.add(n)
+            base = re.sub(r"\s*\([^)]*\)\s*$", "", n).strip()
+            if base:
+                allowed.add(base)
+
+    sse = run_record.get("sse_events") if isinstance(run_record.get("sse_events"), dict) else {}
+    for ev in sse.get("tool_result") or []:
+        if not isinstance(ev, dict) or not _tool_event_succeeded(ev):
+            continue
+        payload = _tool_event_payload(ev)
+        if not isinstance(payload, dict):
+            continue
+        for rest in payload.get("restaurants") or []:
+            if isinstance(rest, dict):
+                for d in rest.get("matching_dishes") or []:
+                    if isinstance(d, dict):
+                        _add_dish_name(d.get("name"))
+        for d in payload.get("dishes") or []:
+            if isinstance(d, dict):
+                _add_dish_name(d.get("name"))
+        for d in payload.get("items") or []:
+            if isinstance(d, dict):
+                _add_dish_name(d.get("dish_name") or d.get("name"))
+
+    candidates = catalog_dish_names if catalog_dish_names is not None else _get_eval_catalog_dish_names()
+    found: set[str] = set()
+    for cand in sorted(candidates, key=len, reverse=True):
+        c_low = cand.strip().lower()
+        if not c_low or len(c_low) < 5:
+            continue
+        if c_low in allowed or any(c_low in a for a in allowed):
+            continue
+        if re.search(rf"\b{re.escape(c_low)}\b", low):
+            found.add(c_low)
+    return sorted(found)
+
+
 def compute_report(
     scored_runs: list[tuple[dict[str, Any], dict[str, Any]]],
     *,
     target_url: str = "",
+    catalog_dish_names: set[str] | None = None,
 ) -> dict[str, Any]:
     total_intents = len(scored_runs)
     passed_count = 0
@@ -2245,6 +2326,8 @@ def compute_report(
     output_tokens_total = 0
     tokens_total = 0
     cost_total_raw = 0.0
+    ungrounded_mentions_total = 0
+    intents_with_ungrounded = 0
     results: list[dict[str, Any]] = []
 
     for run_record, score in scored_runs:
@@ -2356,6 +2439,11 @@ def compute_report(
         tokens_total += row_total_tokens
         cost_total_raw += row_cost_raw
 
+        ungrounded_list = count_ungrounded_dish_mentions(run, catalog_dish_names=catalog_dish_names)
+        if ungrounded_list:
+            ungrounded_mentions_total += len(ungrounded_list)
+            intents_with_ungrounded += 1
+
         budget_raw = profile.get("budget")
         results.append(
             {
@@ -2368,6 +2456,7 @@ def compute_report(
                 "passed": passed,
                 "violations": violations,
                 "notes": notes,
+                "ungrounded_dish_mentions": ungrounded_list,
                 "provider": provider,
                 "model": model,
                 "llm_calls": llm_calls,
@@ -2421,6 +2510,8 @@ def compute_report(
         "ux_failure_breakdown": _sort_counter_dict(ux_failure_counter),
         "violation_breakdown": _sort_counter_dict(violation_counter),
         "failures_by_category": _sort_counter_dict(failure_category_counter),
+        "ungrounded_dish_mentions_total": ungrounded_mentions_total,
+        "intents_with_ungrounded_mentions": intents_with_ungrounded,
         "avg_tool_calls": avg_tool_calls,
         "avg_latency_ms": avg_latency_ms,
         "p95_latency_ms": _p95_nearest_rank(latencies),
@@ -2485,6 +2576,11 @@ def render_markdown_table(report: dict[str, Any]) -> str:
     if quota_ids:
         lines.append(
             f"| Quota-blocked intents (excluded from completed) | {len(quota_ids)} ({', '.join(f'#{i}' for i in quota_ids)}) |"
+        )
+    if "ungrounded_dish_mentions_total" in summary:
+        lines.append(
+            f"| Ungrounded dish mentions | {_safe_int(summary.get('ungrounded_dish_mentions_total'))} "
+            f"({_safe_int(summary.get('intents_with_ungrounded_mentions'))} intents) |"
         )
 
     lines.extend(["", f"> {_md_escape(_redact_text(str(summary.get('pricing_note', PRICING_NOTE))))}"])

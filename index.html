@@ -2332,6 +2332,7 @@
         <button id="nav-scheduled-btn" class="nav-tab" data-route="scheduled" type="button">Scheduled</button>
         <button id="nav-diet-btn" class="nav-tab" data-route="diet" type="button">Diet</button>
         <button id="nav-orders-btn" class="nav-tab" data-route="orders" type="button">Orders</button>
+        <button id="nav-agents-btn" class="nav-tab" data-route="agents" type="button">Agents</button>
       </nav>
 
       <div class="topbar-actions">
@@ -2618,6 +2619,52 @@
               <p>Enter your protein/carb targets or body weight and click Generate meal plan.</p>
             </div>
           </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- ROUTE: #agents -->
+    <main id="route-agents" class="route-view hidden">
+      <div class="food-hero-strip">
+        <div>
+          <h1>Connected AI Agents</h1>
+          <p>Manage external MCP clients, per-order spend caps, one-time local stdio tokens (PATs), and recent tool audit activity.</p>
+        </div>
+        <button id="agents-refresh-btn" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+      </div>
+      <div id="agents-error" class="banner banner-error hidden" role="alert"></div>
+      <div id="agents-success" class="banner banner-success hidden"></div>
+
+      <div class="diet-layout">
+        <section class="panel card" aria-label="Generate Personal Access Token">
+          <h2 class="card-title" style="margin-bottom:10px;">New Local stdio Token (PAT)</h2>
+          <form id="pat-form">
+            <div class="field">
+              <label for="pat-name">Agent name</label>
+              <input id="pat-name" type="text" placeholder="e.g. Claude Desktop" value="Local stdio Agent" required>
+            </div>
+            <div class="field">
+              <label for="pat-cap">Per-order spend cap (Rs)</label>
+              <input id="pat-cap" type="number" min="1" step="0.01" value="1000">
+            </div>
+            <div class="field">
+              <label>Scopes</label>
+              <div id="pat-scopes" class="weekday-grid"></div>
+            </div>
+            <button id="pat-submit-btn" class="btn btn-primary btn-full" type="submit">Generate PAT</button>
+          </form>
+          <div id="pat-once-box" class="banner banner-warn hidden" style="margin-top:12px;">
+            <div style="font-weight:700;margin-bottom:4px;">Copy this token now (shown once):</div>
+            <code id="pat-once-value" style="word-break:break-all;display:block;margin-bottom:8px;"></code>
+            <button id="pat-copy-btn" class="btn btn-secondary btn-xs" type="button">Copy token</button>
+          </div>
+        </section>
+
+        <section class="panel card" aria-label="Active grants and audit log">
+          <h2 class="card-title" style="margin-bottom:8px;">Connected Agents</h2>
+          <div id="agents-list"></div>
+          <h2 class="card-title" style="margin:18px 0 8px;">Recent Agent Audit Log</h2>
+          <div id="agents-audit-list"></div>
         </section>
       </div>
     </main>
@@ -3098,7 +3145,7 @@
       /* --- Routing (#food, #genie, #orders) --- */
       function normalizeRoute(raw) {
         const h = String(raw || "").replace(/^#/, "").trim().toLowerCase();
-        if (h === "genie" || h === "orders" || h === "food" || h === "scheduled" || h === "diet") return h;
+        if (h === "genie" || h === "orders" || h === "food" || h === "scheduled" || h === "diet" || h === "agents") return h;
         return "food";
       }
 
@@ -3109,6 +3156,7 @@
         el("route-genie").classList.toggle("hidden", route !== "genie");
         el("route-scheduled").classList.toggle("hidden", route !== "scheduled");
         el("route-diet").classList.toggle("hidden", route !== "diet");
+        el("route-agents").classList.toggle("hidden", route !== "agents");
         el("route-orders").classList.toggle("hidden", route !== "orders");
 
         document.querySelectorAll("[data-route]").forEach((btn) => {
@@ -3129,6 +3177,9 @@
         }
         if (route === "diet" && state.token) {
           loadDietProfile();
+        }
+        if (route === "agents" && state.token) {
+          refreshAgents();
         }
         if (route === "food" && state.token && state.restaurants.length === 0) {
           fetchRestaurants();
@@ -5803,6 +5854,152 @@
           return wrap;
         }
         return null;
+      }
+
+      /* --- Connected AI Agents (#agents) --- */
+      const AGENT_SCOPES = ["catalog:read", "profile:read", "cart:write", "schedules:write", "orders:write"];
+      let selectedPatScopes = AGENT_SCOPES.slice();
+
+      function renderPatScopes() {
+        const wrap = el("pat-scopes");
+        if (!wrap) return;
+        clearNode(wrap);
+        AGENT_SCOPES.forEach((sc) => {
+          const btn = makeEl("button", "wd-pill" + (selectedPatScopes.includes(sc) ? " active" : ""), sc);
+          btn.type = "button";
+          btn.addEventListener("click", () => {
+            if (selectedPatScopes.includes(sc)) {
+              selectedPatScopes = selectedPatScopes.filter((x) => x !== sc);
+            } else {
+              selectedPatScopes = selectedPatScopes.concat([sc]);
+            }
+            renderPatScopes();
+          });
+          wrap.appendChild(btn);
+        });
+      }
+
+      el("agents-refresh-btn").addEventListener("click", refreshAgents);
+      el("pat-copy-btn").addEventListener("click", () => {
+        const txt = el("pat-once-value").textContent || "";
+        if (navigator.clipboard && txt) {
+          navigator.clipboard.writeText(txt).then(() => {
+            showBanner("agents-success", "PAT copied to clipboard.");
+          }).catch(() => {});
+        }
+      });
+
+      el("pat-form").addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        showBanner("agents-error", "");
+        showBanner("agents-success", "");
+        if (selectedPatScopes.length === 0) {
+          showBanner("agents-error", "Select at least one scope.");
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/agents/pat", {
+            method: "POST",
+            body: JSON.stringify({
+              client_name: el("pat-name").value.trim() || "Local stdio Agent",
+              scopes: selectedPatScopes,
+              max_order_amount: el("pat-cap").value.trim() || "1000"
+            })
+          });
+          el("pat-once-value").textContent = res.token || "";
+          el("pat-once-box").classList.remove("hidden");
+          showBanner("agents-success", "PAT created. Copy it now — it will not be shown again.");
+          refreshAgents();
+        } catch (err) {
+          showBanner("agents-error", err.message || "Could not create PAT.");
+        }
+      });
+
+      async function refreshAgents() {
+        renderPatScopes();
+        showBanner("agents-error", "");
+        try {
+          const data = await apiFetch("/api/agents/grants");
+          const list = el("agents-list");
+          clearNode(list);
+          const grants = Array.isArray(data.grants) ? data.grants : [];
+          if (grants.length === 0) {
+            list.appendChild(makeEl("p", "muted-note", "No external AI agents connected yet."));
+          } else {
+            grants.forEach((g) => {
+              const row = makeEl("div", "reorder-row");
+              const top = makeEl("div", "reorder-row-top");
+              top.appendChild(makeEl("span", "", g.client_name + " (" + g.grant_type.toUpperCase() + ")"));
+              top.appendChild(makeEl("span", "badge " + (g.active ? "badge-open" : "badge-closed"), g.active ? "Active" : "Revoked"));
+              row.appendChild(top);
+              row.appendChild(makeEl("div", "cart-item-sub", "Scopes: " + (g.scopes || []).join(", ")));
+              row.appendChild(makeEl("div", "cart-item-sub", "Spend cap: " + (g.max_order_amount ? "Rs " + g.max_order_amount : "None") + (g.last_used_at ? " · Last used: " + new Date(g.last_used_at).toLocaleString() : "")));
+              if (g.active) {
+                const acts = makeEl("div", "sched-actions");
+                const capInp = document.createElement("input");
+                capInp.type = "number";
+                capInp.min = "1";
+                capInp.step = "0.01";
+                capInp.value = g.max_order_amount || "1000";
+                capInp.style.width = "100px";
+                capInp.style.padding = "4px 6px";
+                capInp.setAttribute("aria-label", "Spend cap Rs");
+                acts.appendChild(capInp);
+
+                const saveCapBtn = makeEl("button", "btn btn-secondary btn-xs", "Save cap");
+                saveCapBtn.type = "button";
+                saveCapBtn.addEventListener("click", async () => {
+                  try {
+                    await apiFetch("/api/agents/grants/" + encodeURIComponent(g.id), {
+                      method: "PATCH",
+                      body: JSON.stringify({ max_order_amount: capInp.value })
+                    });
+                    showBanner("agents-success", "Spend cap updated.");
+                    refreshAgents();
+                  } catch (err) {
+                    showBanner("agents-error", err.message || "Could not update cap.");
+                  }
+                });
+                acts.appendChild(saveCapBtn);
+
+                const revBtn = makeEl("button", "btn btn-no btn-xs", "Revoke");
+                revBtn.type = "button";
+                revBtn.addEventListener("click", async () => {
+                  try {
+                    await apiFetch("/api/agents/grants/" + encodeURIComponent(g.id), { method: "DELETE" });
+                    showBanner("agents-success", "Agent access revoked.");
+                    refreshAgents();
+                  } catch (err) {
+                    showBanner("agents-error", err.message || "Could not revoke grant.");
+                  }
+                });
+                acts.appendChild(revBtn);
+                row.appendChild(acts);
+              }
+              list.appendChild(row);
+            });
+          }
+
+          const auditBox = el("agents-audit-list");
+          clearNode(auditBox);
+          const logs = Array.isArray(data.audit_log) ? data.audit_log : [];
+          if (logs.length === 0) {
+            auditBox.appendChild(makeEl("p", "muted-note", "No external agent tool calls recorded yet."));
+          } else {
+            logs.forEach((a) => {
+              const r = makeEl("div", "cart-item-sub");
+              r.style.padding = "4px 0";
+              r.style.borderBottom = "1px solid var(--border)";
+              r.textContent =
+                (a.created_at ? new Date(a.created_at).toLocaleTimeString() + " · " : "") +
+                a.tool_name + " [" + a.status + "]" +
+                (a.order_id ? " order=" + String(a.order_id).slice(0, 8) : "");
+              auditBox.appendChild(r);
+            });
+          }
+        } catch (err) {
+          showBanner("agents-error", err.message || "Could not load connected agents.");
+        }
       }
 
       /* --- Controls --- */

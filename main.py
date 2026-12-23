@@ -32,6 +32,7 @@ import anyio
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from psycopg import errors as pg_errors
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
@@ -57,6 +58,7 @@ from auth import (
 from commerce import ensure_cart_constraint_columns, register_routes
 from db import close_pool, get_connection
 from genie import ensure_genie_tables, register_genie_routes
+from mcp_auth import ensure_mcp_auth_tables, register_mcp_auth_routes
 from mcp_server import create_mcp_route, mcp_lifespan
 from orders import register_order_routes
 from smart_features import (
@@ -86,6 +88,7 @@ async def lifespan(_app: FastAPI):
     ensure_cart_constraint_columns()
     ensure_genie_tables()
     ensure_smart_tables()
+    ensure_mcp_auth_tables()
     worker_task: asyncio.Task[None] | None = None
     if should_run_schedule_worker():
         raw_interval = os.getenv("SCHEDULE_RUNNER_INTERVAL_SECONDS", str(SCHEDULE_RUNNER_INTERVAL_SECONDS))
@@ -106,6 +109,19 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Twiggy Genie API", version="0.6.0", lifespan=lifespan)
+
+# CORS configured for browser-based MCP clients and MCP Inspector.
+_cors_raw = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:*,http://127.0.0.1:*")
+_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o for o in _cors_origins if "*" not in o] or ["http://127.0.0.1:8000", "http://localhost:8000"],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$" if any("*" in o for o in _cors_origins) else None,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Mcp-Session-Id", "MCP-Protocol-Version"],
+    expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version", "WWW-Authenticate"],
+)
 
 INDEX_HTML_PATH = Path(__file__).resolve().parent / "index.html"
 
@@ -670,4 +686,5 @@ app.include_router(register_routes(get_current_user))
 app.include_router(register_order_routes(get_current_user))
 app.include_router(register_genie_routes(get_current_user))
 app.include_router(register_smart_routes(get_current_user))
+app.include_router(register_mcp_auth_routes(get_current_user))
 app.router.routes.append(create_mcp_route())

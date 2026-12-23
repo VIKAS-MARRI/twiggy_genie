@@ -294,3 +294,101 @@ CREATE TABLE IF NOT EXISTS diet_profiles (
     target_fat_g     INTEGER CHECK (target_fat_g IS NULL OR target_fat_g > 0),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 14. oauth_clients (external MCP agents via CIMD, DCR, or static config)
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id          TEXT PRIMARY KEY,
+    client_name        TEXT NOT NULL,
+    redirect_uris      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    registration_type  TEXT NOT NULL CHECK (registration_type IN ('cimd', 'dcr', 'static')),
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 15. oauth_auth_codes (short-lived PKCE S256 authorization codes, hashed)
+CREATE TABLE IF NOT EXISTS oauth_auth_codes (
+    code_hash              TEXT PRIMARY KEY,
+    client_id              TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+    user_id                UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    redirect_uri           TEXT NOT NULL,
+    scopes                 TEXT[] NOT NULL DEFAULT '{}',
+    code_challenge         TEXT NOT NULL,
+    code_challenge_method  TEXT NOT NULL CHECK (code_challenge_method = 'S256'),
+    resource               TEXT NOT NULL,
+    max_order_amount       NUMERIC(10, 2) CHECK (max_order_amount IS NULL OR max_order_amount > 0),
+    expires_at             TIMESTAMPTZ NOT NULL,
+    used_at                TIMESTAMPTZ,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 16. agent_grants (active OAuth tokens & local stdio PATs — hashes only)
+CREATE TABLE IF NOT EXISTS agent_grants (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id             UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    client_id           TEXT NOT NULL,
+    client_name         TEXT NOT NULL,
+    grant_type          TEXT NOT NULL CHECK (grant_type IN ('oauth', 'pat')),
+    token_hash          TEXT NOT NULL UNIQUE,
+    refresh_token_hash  TEXT UNIQUE,
+    scopes              TEXT[] NOT NULL DEFAULT '{}',
+    resource            TEXT NOT NULL,
+    max_order_amount    NUMERIC(10, 2) CHECK (max_order_amount IS NULL OR max_order_amount > 0),
+    expires_at          TIMESTAMPTZ,
+    revoked_at          TIMESTAMPTZ,
+    last_used_at        TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_grants_user_created
+    ON agent_grants (user_id, created_at DESC);
+
+-- 17. agent_audit_log (redacted trace of every external MCP tool call)
+CREATE TABLE IF NOT EXISTS agent_audit_log (
+    id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    grant_id           UUID REFERENCES agent_grants(id) ON DELETE SET NULL,
+    client_id          TEXT NOT NULL,
+    user_id            UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    tool_name          TEXT NOT NULL,
+    arguments_summary  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status             TEXT NOT NULL CHECK (status IN ('ok', 'denied', 'error')),
+    order_id           UUID,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_audit_log_user_created
+    ON agent_audit_log (user_id, created_at DESC);
+
+-- 18. mcp_order_quotes (single-use signed quote tokens for two-step MCP checkout)
+CREATE TABLE IF NOT EXISTS mcp_order_quotes (
+    token_hash      TEXT PRIMARY KEY,
+    user_id         UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    grant_id        UUID REFERENCES agent_grants(id) ON DELETE SET NULL,
+    cart_id         UUID NOT NULL REFERENCES carts(id) ON DELETE RESTRICT,
+    cart_version    INTEGER NOT NULL,
+    cart_hash       TEXT NOT NULL,
+    restaurant_id   TEXT NOT NULL REFERENCES restaurants(id) ON DELETE RESTRICT,
+    items_snapshot  JSONB NOT NULL,
+    subtotal        NUMERIC(10, 2) NOT NULL CHECK (subtotal >= 0),
+    delivery_fee    NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (delivery_fee >= 0),
+    total_amount    NUMERIC(10, 2) NOT NULL CHECK (total_amount >= 0),
+    delivery_address TEXT,
+    eta_minutes     SMALLINT,
+    expires_at      TIMESTAMPTZ NOT NULL,
+    consumed_at     TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 19. mcp_order_approvals (one-tap customer approval URLs for over-cap MCP orders)
+CREATE TABLE IF NOT EXISTS mcp_order_approvals (
+    token_hash        TEXT PRIMARY KEY,
+    user_id           UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    grant_id          UUID REFERENCES agent_grants(id) ON DELETE SET NULL,
+    client_name       TEXT NOT NULL,
+    quote_token_hash  TEXT NOT NULL REFERENCES mcp_order_quotes(token_hash) ON DELETE RESTRICT,
+    total_amount      NUMERIC(10, 2) NOT NULL CHECK (total_amount >= 0),
+    max_order_amount  NUMERIC(10, 2) NOT NULL CHECK (max_order_amount > 0),
+    status            TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+    order_id          UUID,
+    expires_at        TIMESTAMPTZ NOT NULL,
+    resolved_at       TIMESTAMPTZ,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);

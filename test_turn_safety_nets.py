@@ -389,8 +389,8 @@ def test_index_html_has_90s_timeout_retry_button_and_reenables_input() -> None:
 def test_neon_timed_out_turn_leaves_no_row_locks_or_pool_leak(monkeypatch) -> None:
     """Against live Neon: timeout/error must not hold FOR UPDATE locks on conversation or cart."""
     import db
-    from commerce import add_item_to_cart_for_user
-    from seed import get_now
+    from commerce import add_or_set_cart_item_for_user
+    from guardrails import get_now
 
     # Ensure fresh synthetic eval user
     user_id = None
@@ -414,7 +414,7 @@ def test_neon_timed_out_turn_leaves_no_row_locks_or_pool_leak(monkeypatch) -> No
                     dish_id = cur.fetchone()[0]
 
         user = _make_user(user_id=user_id)
-        cart = add_item_to_cart_for_user(user, dish_id, 1, now=get_now())
+        cart = add_or_set_cart_item_for_user(user, dish_id, 1, now=get_now())
         cart_id = cart.cart_id
 
         conv = genie._create_or_load_conversation(user_id, None)

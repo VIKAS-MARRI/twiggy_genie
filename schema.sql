@@ -258,12 +258,28 @@ CREATE TABLE IF NOT EXISTS scheduled_orders (
     estimated_total                  NUMERIC(10, 2) NOT NULL CHECK (estimated_total >= 0),
     next_run_at                      TIMESTAMPTZ,
     skipped_dates                    DATE[] NOT NULL DEFAULT '{}',
+    last_dispatched_at               TIMESTAMPTZ,
+    last_dispatch_note               TEXT,
     created_at                       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_orders_user_status
     ON scheduled_orders (user_id, status, next_run_at ASC);
+
+-- 12b. scheduled_order_dispatches (duplicate-dispatch idempotency guard)
+CREATE TABLE IF NOT EXISTS scheduled_order_dispatches (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    schedule_id  UUID NOT NULL REFERENCES scheduled_orders(id) ON DELETE RESTRICT,
+    run_at       TIMESTAMPTZ NOT NULL,
+    order_id     UUID REFERENCES orders(id) ON DELETE RESTRICT,
+    outcome      TEXT NOT NULL CHECK (outcome IN (
+        'dispatched', 'skipped_closed', 'blocked_safety', 'deferred_high_value', 'error'
+    )),
+    note         TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT scheduled_order_dispatches_unique UNIQUE (schedule_id, run_at)
+);
 
 -- 13. diet_profiles (macro targets & body-weight meal planner preferences)
 CREATE TABLE IF NOT EXISTS diet_profiles (

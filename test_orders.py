@@ -284,7 +284,9 @@ def test_two_simultaneous_places_create_one_order(
 def test_rechecks_closed_restaurant_and_guardrails_at_place(
     created_user_ids: list[str],
     clock_and_speedup: dict,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("ENFORCE_OPEN_HOURS", "true")
     # Overnight R010 (18:00-02:00 IST)
     token, _ = _eval_user(created_user_ids, diet="nonveg", city="Hyderabad")
     headers = _auth(token)

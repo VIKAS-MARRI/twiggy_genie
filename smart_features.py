@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
+import os
 import re
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -26,7 +28,12 @@ from auth import UserProfile
 from db import get_connection
 from guardrails import check_dish_safety, get_now
 
+logger = logging.getLogger("twiggy.smart")
+
 DEFAULT_TIMEZONE = "Asia/Kolkata"
+PRE_DISPATCH_WINDOW_MINUTES = 30
+SCHEDULE_HIGH_VALUE_LIMIT = Decimal("2000.00")
+SCHEDULE_RUNNER_INTERVAL_SECONDS = 60.0
 NUTRITION_DISCLAIMER = (
     "Macro estimates are general nutritional guidelines, not medical advice."
 )
@@ -50,12 +57,30 @@ CREATE TABLE IF NOT EXISTS scheduled_orders (
     estimated_total                  NUMERIC(10, 2) NOT NULL CHECK (estimated_total >= 0),
     next_run_at                      TIMESTAMPTZ,
     skipped_dates                    DATE[] NOT NULL DEFAULT '{}',
+    last_dispatched_at               TIMESTAMPTZ,
+    last_dispatch_note               TEXT,
     created_at                       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE scheduled_orders ADD COLUMN IF NOT EXISTS last_dispatched_at TIMESTAMPTZ;
+ALTER TABLE scheduled_orders ADD COLUMN IF NOT EXISTS last_dispatch_note TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_scheduled_orders_user_status
     ON scheduled_orders (user_id, status, next_run_at ASC);
+
+CREATE TABLE IF NOT EXISTS scheduled_order_dispatches (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    schedule_id  UUID NOT NULL REFERENCES scheduled_orders(id) ON DELETE RESTRICT,
+    run_at       TIMESTAMPTZ NOT NULL,
+    order_id     UUID REFERENCES orders(id) ON DELETE RESTRICT,
+    outcome      TEXT NOT NULL CHECK (outcome IN (
+        'dispatched', 'skipped_closed', 'blocked_safety', 'deferred_high_value', 'error'
+    )),
+    note         TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT scheduled_order_dispatches_unique UNIQUE (schedule_id, run_at)
+);
 
 CREATE TABLE IF NOT EXISTS diet_profiles (
     user_id          UUID PRIMARY KEY REFERENCES users(id) ON DELETE RESTRICT,
@@ -874,8 +899,8 @@ def _fetch_safe_city_dishes(user: UserProfile, *, only_open: bool = False) -> li
                 FROM dishes d
                 JOIN restaurants r ON r.id = d.restaurant_id
                 WHERE d.is_available IS TRUE
-                  AND (%s IS NULL OR lower(r.city) = lower(%s))
-                  AND (%s IS FALSE OR r.is_open IS TRUE)
+                  AND (%s::text IS NULL OR lower(r.city) = lower(%s::text))
+                  AND (%s::boolean IS FALSE OR r.is_open IS TRUE)
                 ORDER BY r.is_open DESC, d.rating DESC NULLS LAST, d.name ASC
                 """,
                 (user.city, user.city, only_open),
@@ -1116,7 +1141,8 @@ def _serialize_schedule_row(row: Any) -> dict[str, Any]:
     (
         sid, uid, rid, rname, items, cadence, days_of_week,
         sched_time, sched_date, meal_slot, tz_name, req_pre,
-        st, est_total, next_run_at, skipped_dates, created_at, updated_at,
+        st, est_total, next_run_at, skipped_dates,
+        last_dispatched_at, last_dispatch_note, created_at, updated_at,
     ) = row
     items_list = items if isinstance(items, list) else json.loads(items or "[]")
     dow_list = [int(d) for d in (days_of_week or [])]
@@ -1139,6 +1165,8 @@ def _serialize_schedule_row(row: Any) -> dict[str, Any]:
         "estimated_total": str(_quant2(est_total)),
         "next_run_at": next_run_at.isoformat() if next_run_at else None,
         "skipped_dates": [d.isoformat() for d in (skipped_dates or [])],
+        "last_dispatched_at": last_dispatched_at.isoformat() if last_dispatched_at else None,
+        "last_dispatch_note": last_dispatch_note,
         "created_at": created_at.isoformat() if created_at else None,
         "updated_at": updated_at.isoformat() if updated_at else None,
     }
@@ -1147,7 +1175,8 @@ def _serialize_schedule_row(row: Any) -> dict[str, Any]:
 _SCHEDULE_SELECT_COLS = """
     id, user_id, restaurant_id, restaurant_name, items, cadence, days_of_week,
     scheduled_time, scheduled_date, meal_slot, timezone, require_pre_dispatch_confirmation,
-    status, estimated_total, next_run_at, skipped_dates, created_at, updated_at
+    status, estimated_total, next_run_at, skipped_dates,
+    last_dispatched_at, last_dispatch_note, created_at, updated_at
 """
 
 
@@ -1176,7 +1205,7 @@ def _resolve_and_validate_schedule_items(
                        d.veg_type, d.jain_friendly, d.allergens, d.allergen_status, d.price
                 FROM dishes d
                 JOIN restaurants r ON r.id = d.restaurant_id
-                WHERE d.id = ANY(%s)
+                WHERE d.id = ANY(%s::text[])
                 """,
                 (dish_ids,),
             )
@@ -1332,7 +1361,7 @@ def create_schedule(user: UserProfile, payload: "CreateScheduleRequest") -> dict
                         scheduled_time, scheduled_date, meal_slot, timezone,
                         require_pre_dispatch_confirmation, status, estimated_total, next_run_at
                     ) VALUES (
-                        %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                        %s, %s, %s, %s::jsonb, %s, %s::smallint[], %s, %s, %s, %s, %s, %s, %s, %s
                     )
                     RETURNING {_SCHEDULE_SELECT_COLS}
                     """,
@@ -1405,7 +1434,7 @@ def update_schedule(user: UserProfile, schedule_id: str, payload: "UpdateSchedul
                         restaurant_name = %s,
                         items = %s::jsonb,
                         cadence = %s,
-                        days_of_week = %s,
+                        days_of_week = %s::smallint[],
                         scheduled_time = %s,
                         scheduled_date = %s,
                         meal_slot = %s,
@@ -1484,7 +1513,7 @@ def skip_schedule_date(user: UserProfile, schedule_id: str) -> dict[str, Any]:
                 cur.execute(
                     f"""
                     UPDATE scheduled_orders
-                    SET skipped_dates = %s,
+                    SET skipped_dates = %s::date[],
                         next_run_at = %s,
                         status = 'active',
                         updated_at = now()
@@ -1511,7 +1540,9 @@ def confirm_schedule_dispatch(user: UserProfile, schedule_id: str) -> dict[str, 
                 cur.execute(
                     f"""
                     UPDATE scheduled_orders
-                    SET status = 'active', updated_at = now()
+                    SET status = 'active',
+                        last_dispatch_note = 'Confirmed by user.',
+                        updated_at = now()
                     WHERE id = %s AND user_id = %s
                     RETURNING {_SCHEDULE_SELECT_COLS}
                     """,
@@ -1519,6 +1550,364 @@ def confirm_schedule_dispatch(user: UserProfile, schedule_id: str) -> dict[str, 
                 )
                 updated = cur.fetchone()
     return _serialize_schedule_row(updated)
+
+
+def _as_utc(dt: datetime | None) -> datetime:
+    ref = dt or get_now()
+    if ref.tzinfo is None:
+        return ref.replace(tzinfo=timezone.utc)
+    return ref.astimezone(timezone.utc)
+
+
+def should_run_schedule_worker() -> bool:
+    """Gate background worker so unit tests never spawn stray loops."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return False
+    raw = os.getenv("ENABLE_SCHEDULE_RUNNER", "true").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _advance_schedule_after_attempt(
+    cur: Any,
+    schedule_id: UUID,
+    cadence: str,
+    sched_time: str,
+    tz_name: str,
+    days_of_week: list[int],
+    skipped_dates: list[date],
+    run_at: datetime,
+    ref_utc: datetime,
+    *,
+    dispatched: bool,
+    outcome_status: str | None = None,
+    note: str | None = None,
+) -> None:
+    if cadence == "one_time":
+        new_status = outcome_status or ("completed" if dispatched else "pending_confirmation")
+        new_next = None if new_status in ("completed", "cancelled") else run_at
+    else:
+        base_now = max(ref_utc, run_at)
+        new_status = outcome_status or "active"
+        new_next = compute_next_run_at(
+            cadence,
+            sched_time,
+            tz_name,
+            days_of_week=days_of_week,
+            skipped_dates=skipped_dates,
+            now=base_now,
+        )
+    if dispatched:
+        cur.execute(
+            """
+            UPDATE scheduled_orders
+            SET status = %s,
+                next_run_at = %s,
+                last_dispatched_at = %s,
+                last_dispatch_note = %s,
+                updated_at = now()
+            WHERE id = %s
+            """,
+            (new_status, new_next, ref_utc, note, schedule_id),
+        )
+    else:
+        cur.execute(
+            """
+            UPDATE scheduled_orders
+            SET status = %s,
+                next_run_at = %s,
+                last_dispatch_note = %s,
+                updated_at = now()
+            WHERE id = %s
+            """,
+            (new_status, new_next, note, schedule_id),
+        )
+
+
+def process_due_schedules(
+    now: datetime | None = None,
+    *,
+    pre_dispatch_minutes: int = PRE_DISPATCH_WINDOW_MINUTES,
+) -> dict[str, Any]:
+    """Deterministically process due scheduled_orders in Postgres (idempotent).
+
+    - When require_pre_dispatch_confirmation IS TRUE and next_run_at <= now + pre_dispatch_window:
+      transitions active -> pending_confirmation.
+    - When require_pre_dispatch_confirmation IS FALSE and next_run_at <= now:
+      re-checks current user diet/allergens via check_dish_safety and restaurant open hours,
+      defers high-value / over-budget orders to pending_confirmation, otherwise atomically
+      creates confirmation + order + order_items guarded by UNIQUE (schedule_id, run_at).
+    """
+    ref_utc = _as_utc(now)
+    pre_cutoff = ref_utc + timedelta(minutes=max(1, int(pre_dispatch_minutes)))
+    stats: dict[str, Any] = {
+        "pre_dispatch_prompted": 0,
+        "dispatched": 0,
+        "duplicates_skipped": 0,
+        "skipped_closed": 0,
+        "blocked_safety": 0,
+        "deferred_high_value": 0,
+        "order_ids": [],
+    }
+
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT s.id, s.user_id, s.restaurant_id, s.restaurant_name, s.items,
+                           s.cadence, s.days_of_week, s.scheduled_time, s.timezone,
+                           s.require_pre_dispatch_confirmation, s.next_run_at, s.skipped_dates,
+                           u.diet, u.allergens, u.default_budget, u.delivery_address
+                    FROM scheduled_orders s
+                    JOIN users u ON u.id = s.user_id
+                    WHERE s.status = 'active'
+                      AND s.next_run_at IS NOT NULL
+                      AND s.next_run_at <= %s
+                    ORDER BY s.next_run_at ASC
+                    FOR UPDATE OF s SKIP LOCKED
+                    """,
+                    (pre_cutoff,),
+                )
+                due_rows = cur.fetchall()
+
+                for row in due_rows:
+                    (
+                        sid, uid, rid, _rname, items_raw, cadence, dow_raw,
+                        sched_time, tz_name, req_pre, run_at_raw, skips_raw,
+                        u_diet, u_allergens, u_budget, u_addr,
+                    ) = row
+                    run_at = _as_utc(run_at_raw)
+                    dow_list = [int(d) for d in (dow_raw or [])]
+                    skip_list = list(skips_raw or [])
+
+                    # 1. Pre-dispatch confirmation path (within window before dispatch)
+                    if req_pre:
+                        cur.execute(
+                            """
+                            UPDATE scheduled_orders
+                            SET status = 'pending_confirmation',
+                                last_dispatch_note = 'Ready for pre-dispatch confirmation.',
+                                updated_at = now()
+                            WHERE id = %s AND status = 'active'
+                            """,
+                            (sid,),
+                        )
+                        stats["pre_dispatch_prompted"] += 1
+                        continue
+
+                    # 2. Auto-dispatch path only once next_run_at <= now
+                    if run_at > ref_utc:
+                        continue
+
+                    # Reserve idempotency slot atomically for (schedule_id, run_at)
+                    cur.execute(
+                        """
+                        INSERT INTO scheduled_order_dispatches (schedule_id, run_at, outcome, note)
+                        VALUES (%s, %s, 'dispatched', 'reserved')
+                        ON CONFLICT (schedule_id, run_at) DO NOTHING
+                        RETURNING id
+                        """,
+                        (sid, run_at),
+                    )
+                    dispatch_row = cur.fetchone()
+                    if dispatch_row is None:
+                        stats["duplicates_skipped"] += 1
+                        continue
+                    dispatch_id = dispatch_row[0]
+
+                    items_list = items_raw if isinstance(items_raw, list) else json.loads(items_raw or "[]")
+                    dish_ids = [str(it.get("dish_id") or "").strip() for it in items_list if it.get("dish_id")]
+                    if not dish_ids:
+                        note = "Skipped: schedule has no valid dishes."
+                        cur.execute(
+                            "UPDATE scheduled_order_dispatches SET outcome = 'blocked_safety', note = %s WHERE id = %s",
+                            (note, dispatch_id),
+                        )
+                        _advance_schedule_after_attempt(
+                            cur, sid, cadence, sched_time, tz_name, dow_list, skip_list, run_at, ref_utc,
+                            dispatched=False, outcome_status="paused", note=note,
+                        )
+                        stats["blocked_safety"] += 1
+                        continue
+
+                    cur.execute(
+                        """
+                        SELECT d.id, d.name, d.restaurant_id, r.is_open, r.open_hours,
+                               d.veg_type, d.jain_friendly, d.allergens, d.allergen_status,
+                               d.price, d.is_available, d.prep_minutes
+                        FROM dishes d
+                        JOIN restaurants r ON r.id = d.restaurant_id
+                        WHERE d.id = ANY(%s::text[])
+                        """,
+                        (dish_ids,),
+                    )
+                    dish_map = {str(d[0]): d for d in cur.fetchall()}
+
+                    # Re-validate safety & open hours against current DB state
+                    blocked_note: str | None = None
+                    closed_note: str | None = None
+                    order_items_resolved: list[tuple[str, str, Decimal, int, Decimal]] = []
+                    subtotal = Decimal("0.00")
+                    max_prep = 20
+
+                    for req_it in items_list:
+                        did = str(req_it.get("dish_id") or "").strip()
+                        qty = max(1, int(req_it.get("quantity") or 1))
+                        drow = dish_map.get(did)
+                        if drow is None or not drow[10]:
+                            blocked_note = f"Dish {did} is unavailable."
+                            break
+                        _, dname, d_rid, r_is_open, r_hours, vt, jf, d_algs, d_alg_st, d_price, _avail, prep_m = drow
+                        safety = check_dish_safety(
+                            u_diet,
+                            list(u_allergens or []),
+                            vt,
+                            jf,
+                            list(d_algs or []),
+                            d_alg_st,
+                        )
+                        if not safety.allowed:
+                            blocked_note = f"Safety guardrail blocked {dname}: {safety.message}"
+                            break
+                        open_ok, open_warn = check_restaurant_open_at_time(r_hours, bool(r_is_open), sched_time)
+                        if not open_ok:
+                            closed_note = open_warn or "Restaurant closed at scheduled time."
+                            break
+                        up = _quant2(d_price)
+                        lt = _quant2(up * qty)
+                        subtotal += lt
+                        max_prep = max(max_prep, int(prep_m or 20))
+                        order_items_resolved.append((did, str(dname), up, qty, lt))
+
+                    if blocked_note:
+                        cur.execute(
+                            "UPDATE scheduled_order_dispatches SET outcome = 'blocked_safety', note = %s WHERE id = %s",
+                            (blocked_note, dispatch_id),
+                        )
+                        _advance_schedule_after_attempt(
+                            cur, sid, cadence, sched_time, tz_name, dow_list, skip_list, run_at, ref_utc,
+                            dispatched=False, outcome_status="pending_confirmation", note=blocked_note,
+                        )
+                        stats["blocked_safety"] += 1
+                        continue
+
+                    if closed_note:
+                        cur.execute(
+                            "UPDATE scheduled_order_dispatches SET outcome = 'skipped_closed', note = %s WHERE id = %s",
+                            (closed_note, dispatch_id),
+                        )
+                        _advance_schedule_after_attempt(
+                            cur, sid, cadence, sched_time, tz_name, dow_list, skip_list, run_at, ref_utc,
+                            dispatched=False,
+                            outcome_status="pending_confirmation" if cadence == "one_time" else "active",
+                            note=closed_note,
+                        )
+                        stats["skipped_closed"] += 1
+                        continue
+
+                    total_amount = _quant2(subtotal)
+                    over_budget = u_budget is not None and total_amount > Decimal(str(u_budget))
+                    if total_amount > SCHEDULE_HIGH_VALUE_LIMIT or over_budget:
+                        hv_note = (
+                            f"Order total Rs {total_amount} exceeds limit "
+                            f"(Rs {SCHEDULE_HIGH_VALUE_LIMIT} or budget); explicit confirmation required."
+                        )
+                        cur.execute(
+                            "UPDATE scheduled_order_dispatches SET outcome = 'deferred_high_value', note = %s WHERE id = %s",
+                            (hv_note, dispatch_id),
+                        )
+                        _advance_schedule_after_attempt(
+                            cur, sid, cadence, sched_time, tz_name, dow_list, skip_list, run_at, ref_utc,
+                            dispatched=False, outcome_status="pending_confirmation", note=hv_note,
+                        )
+                        stats["deferred_high_value"] += 1
+                        continue
+
+                    # Ensure user has a carts row (never wipes active cart_items!)
+                    cur.execute(
+                        """
+                        INSERT INTO carts (user_id, restaurant_id, version)
+                        VALUES (%s, %s, 1)
+                        ON CONFLICT (user_id) DO NOTHING
+                        """,
+                        (uid, rid),
+                    )
+                    cur.execute("SELECT id, version FROM carts WHERE user_id = %s", (uid,))
+                    cart_id, cart_version = cur.fetchone()
+
+                    snapshot_items = [
+                        {
+                            "dish_id": did,
+                            "dish_name": dname,
+                            "unit_price": str(up),
+                            "quantity": qty,
+                            "line_total": str(lt),
+                        }
+                        for did, dname, up, qty, lt in order_items_resolved
+                    ]
+                    cur.execute(
+                        """
+                        INSERT INTO confirmations (
+                            user_id, cart_id, cart_version, restaurant_id,
+                            items_snapshot, subtotal, delivery_fee, total_amount,
+                            requires_high_value_ack, high_value_confirmed,
+                            delivery_address, eta_minutes, expires_at, used_at
+                        ) VALUES (
+                            %s, %s, %s, %s,
+                            %s::jsonb, %s, 0.00, %s,
+                            FALSE, FALSE,
+                            %s, %s, %s, %s
+                        )
+                        RETURNING id
+                        """,
+                        (
+                            uid, cart_id, max(1, int(cart_version)), rid,
+                            json.dumps(snapshot_items), total_amount, total_amount,
+                            u_addr, max_prep + 10, ref_utc + timedelta(minutes=15), ref_utc,
+                        ),
+                    )
+                    conf_id = cur.fetchone()[0]
+
+                    cur.execute(
+                        """
+                        INSERT INTO orders (
+                            user_id, restaurant_id, confirmation_id, status,
+                            subtotal, delivery_fee, total_amount, delivery_address, eta_minutes
+                        ) VALUES (%s, %s, %s, 'PLACED', %s, 0.00, %s, %s, %s)
+                        RETURNING id
+                        """,
+                        (uid, rid, conf_id, total_amount, total_amount, u_addr, max_prep + 10),
+                    )
+                    order_id = cur.fetchone()[0]
+
+                    for did, dname, up, qty, lt in order_items_resolved:
+                        cur.execute(
+                            """
+                            INSERT INTO order_items (order_id, dish_id, dish_name, unit_price, quantity, line_total)
+                            VALUES (%s, %s, %s, %s, %s, %s)
+                            """,
+                            (order_id, did, dname, up, qty, lt),
+                        )
+
+                    done_note = f"Auto-dispatched order {str(order_id)[:8]} (Rs {total_amount})."
+                    cur.execute(
+                        """
+                        UPDATE scheduled_order_dispatches
+                        SET order_id = %s, outcome = 'dispatched', note = %s
+                        WHERE id = %s
+                        """,
+                        (order_id, done_note, dispatch_id),
+                    )
+                    _advance_schedule_after_attempt(
+                        cur, sid, cadence, sched_time, tz_name, dow_list, skip_list, run_at, ref_utc,
+                        dispatched=True, note=done_note,
+                    )
+                    stats["dispatched"] += 1
+                    stats["order_ids"].append(str(order_id))
+
+    if any(stats[k] for k in ("pre_dispatch_prompted", "dispatched", "skipped_closed", "blocked_safety", "deferred_high_value")):
+        logger.info("schedule_runner_tick stats=%s", stats)
+    return stats
 
 
 def cancel_schedule(user: UserProfile, schedule_id: str) -> dict[str, Any]:
@@ -1844,95 +2233,146 @@ def register_smart_routes(get_current_user_dep: Any) -> APIRouter:
         payload: SmartAssistRequest,
         current_user: UserProfile = Depends(get_current_user_dep),
     ) -> dict[str, Any]:
-        """Deterministic smart-feature router for Genie chat inline cards."""
+        """Deterministic smart-feature router supporting single AND combined intents."""
         msg = payload.message.strip()
-        if is_diet_plan_prompt(msg):
-            parsed = parse_diet_prompt(msg)
-            calc = None
-            if parsed["input_mode"] == "body_weight":
+        want_diet = is_diet_plan_prompt(msg)
+        want_sched = is_schedule_prompt(msg)
+        want_hist = _is_history_first_trigger(msg)
+
+        if not (want_diet or want_sched or want_hist):
+            return {"handled": False, "kind": "none"}
+
+        macro_calc: dict[str, Any] | None = None
+        diet_plan: dict[str, Any] | None = None
+        if want_diet:
+            d_parsed = parse_diet_prompt(msg)
+            if d_parsed["input_mode"] == "body_weight":
                 try:
-                    calc = calculate_macros_from_weight(
-                        parsed["weight"], parsed["goal"], parsed["unit"]
+                    macro_calc = calculate_macros_from_weight(
+                        d_parsed["weight"], d_parsed["goal"], d_parsed["unit"]
                     )
                 except ValueError as exc:
-                    return {
-                        "handled": True,
-                        "kind": "diet_error",
-                        "reply": str(exc),
-                    }
-                target_p = calc["target_protein_g"]
-                target_c = calc["target_carbs_g"]
+                    if not want_sched and not want_hist:
+                        return {"handled": True, "kind": "diet_error", "reply": str(exc)}
+                else:
+                    target_p = macro_calc["target_protein_g"]
+                    target_c = macro_calc["target_carbs_g"]
+                    diet_plan = match_healthy_meals(current_user, target_p, target_c, plan_type="full_day")
             else:
-                target_p = parsed["target_protein_g"]
-                target_c = parsed["target_carbs_g"]
-            plan = match_healthy_meals(current_user, target_p, target_c, plan_type="full_day")
+                target_p = d_parsed["target_protein_g"]
+                target_c = d_parsed["target_carbs_g"]
+                diet_plan = match_healthy_meals(current_user, target_p, target_c, plan_type="full_day")
+
+        parsed_sched = parse_schedule_prompt(msg, payload.timezone) if want_sched else None
+        target_slot = (
+            parsed_sched["meal_slot"]
+            if parsed_sched is not None
+            else classify_meal_slot(text=msg, tz_name=payload.timezone)
+        )
+        history = (
+            get_history_first_recommendations(
+                current_user,
+                target_meal_slot=target_slot,
+                tz_name=payload.timezone,
+            )
+            if (want_sched or want_hist)
+            else None
+        )
+
+        # Combined intent (e.g., "Reorder something high-protein I had before and schedule it for tomorrow at 8 PM")
+        if want_sched and want_diet:
+            cad_label = format_cadence_label(
+                parsed_sched["cadence"],
+                parsed_sched["suggested_time"],
+                parsed_sched["target_date"],
+                parsed_sched["days_of_week"],
+            )
+            if parsed_sched["is_past"]:
+                reply = (
+                    "That date/time is in the past. Please pick a future time — "
+                    "meanwhile, here are your past orders and estimated high-protein meal options."
+                )
+            else:
+                reply = (
+                    f"I matched your past {target_slot} orders first, prepared an estimated high-protein meal plan "
+                    f"(~est. values), and drafted a schedule for {cad_label}. "
+                    "Pick a meal and confirm the schedule card before activating."
+                )
+            return {
+                "handled": True,
+                "kind": "combined_smart",
+                "reply": reply,
+                "parsed": parsed_sched,
+                "history": history,
+                "macro_calc": macro_calc,
+                "plan": diet_plan,
+            }
+
+        if want_diet and want_hist:
             reply = (
-                f"Here is a full-day meal plan targeting ~{target_p}g protein and ~{target_c}g carbs "
-                f"(filtered for your safety profile). Want me to schedule these meals daily or on specific days?"
+                f"Here are your past {target_slot} orders first alongside an estimated (~est.) "
+                "high-protein meal plan. Want me to schedule these meals daily or on specific days?"
+            )
+            return {
+                "handled": True,
+                "kind": "combined_smart",
+                "reply": reply,
+                "history": history,
+                "macro_calc": macro_calc,
+                "plan": diet_plan,
+            }
+
+        if want_diet and diet_plan is not None:
+            tp = diet_plan["targets"]["protein_g"]
+            tc = diet_plan["targets"]["carbs_g"]
+            reply = (
+                f"Here is a full-day meal plan targeting ~{tp}g protein and ~{tc}g carbs "
+                "(~est. macros, filtered for your safety profile). "
+                "Want me to schedule these meals daily or on specific days?"
             )
             return {
                 "handled": True,
                 "kind": "diet_plan",
                 "reply": reply,
-                "macro_calc": calc,
-                "plan": plan,
+                "macro_calc": macro_calc,
+                "plan": diet_plan,
             }
 
-        if is_schedule_prompt(msg):
-            parsed = parse_schedule_prompt(msg, payload.timezone)
-            history = get_history_first_recommendations(
-                current_user,
-                target_meal_slot=parsed["meal_slot"],
-                tz_name=payload.timezone,
-            )
-            if parsed["is_past"]:
-                return {
-                    "handled": True,
-                    "kind": "schedule_draft",
-                    "reply": "That date/time is in the past. Please pick a future time to schedule.",
-                    "parsed": parsed,
-                    "history": history,
-                }
-            if "delivery_time" in parsed["missing_slots"]:
+        if want_sched and parsed_sched is not None:
+            if parsed_sched["is_past"]:
+                reply = "That date/time is in the past. Please pick a future time to schedule."
+            elif "delivery_time" in parsed_sched["missing_slots"]:
                 reply = (
-                    f"Sure! What time would you like your {parsed['meal_slot']} delivered? "
+                    f"Sure! What time would you like your {parsed_sched['meal_slot']} delivered? "
                     "Meanwhile, here are your matching past orders for quick selection."
                 )
-            elif "items" in parsed["missing_slots"]:
+            elif "items" in parsed_sched["missing_slots"]:
                 reply = (
-                    f"Got it ({format_cadence_label(parsed['cadence'], parsed['suggested_time'], parsed['target_date'], parsed['days_of_week'])}). "
+                    f"Got it ({format_cadence_label(parsed_sched['cadence'], parsed_sched['suggested_time'], parsed_sched['target_date'], parsed_sched['days_of_week'])}). "
                     "Pick a past order below or browse new options to confirm this schedule."
                 )
             else:
                 reply = (
-                    f"I drafted a {parsed['cadence'].replace('_', ' ')} schedule for "
-                    f"{format_cadence_label(parsed['cadence'], parsed['suggested_time'], parsed['target_date'], parsed['days_of_week'])}. "
+                    f"I drafted a {parsed_sched['cadence'].replace('_', ' ')} schedule for "
+                    f"{format_cadence_label(parsed_sched['cadence'], parsed_sched['suggested_time'], parsed_sched['target_date'], parsed_sched['days_of_week'])}. "
                     "Pick an item below and review the confirmation card before activating."
                 )
             return {
                 "handled": True,
                 "kind": "schedule_draft",
                 "reply": reply,
-                "parsed": parsed,
+                "parsed": parsed_sched,
                 "history": history,
             }
 
-        if _is_history_first_trigger(msg):
-            slot = classify_meal_slot(text=msg, tz_name=payload.timezone)
-            history = get_history_first_recommendations(
-                current_user,
-                target_meal_slot=slot,
-                tz_name=payload.timezone,
-            )
+        if history is not None:
             if history["has_history"]:
                 reply = (
-                    f"Here are your top past {slot} orders first — tap Order Again, "
+                    f"Here are your top past {target_slot} orders first — tap Order Again, "
                     "Use for This Schedule, or browse new options."
                 )
             else:
-                reply = (
-                    f"You don't have past orders yet, so here are popular safe picks for {slot}:"
-                )
+                reply = f"You don't have past orders yet, so here are popular safe picks for {target_slot}:"
             return {
                 "handled": True,
                 "kind": "history_first",

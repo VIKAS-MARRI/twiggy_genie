@@ -5396,6 +5396,12 @@
           if (s.next_run_at) {
             card.appendChild(makeEl("div", "cart-item-sub", "Next run: " + new Date(s.next_run_at).toLocaleString()));
           }
+          if (s.last_dispatched_at) {
+            card.appendChild(makeEl("div", "cart-item-sub", "Last dispatched: " + new Date(s.last_dispatched_at).toLocaleString()));
+          }
+          if (s.last_dispatch_note) {
+            card.appendChild(makeEl("div", "banner banner-warn", s.last_dispatch_note));
+          }
           const itemsSummary = (s.items || []).map((it) => it.quantity + "× " + it.dish_name).join(", ");
           card.appendChild(makeEl("div", "", itemsSummary));
 
@@ -5525,7 +5531,7 @@
         const wrap = makeEl("div", "macro-bar-wrap");
         const top = makeEl("div", "macro-bar-label");
         const pct = target > 0 ? Math.min(100, Math.round((actual / target) * 100)) : 0;
-        top.appendChild(makeEl("span", "", label));
+        top.appendChild(makeEl("span", "", label + " (~est.)"));
         top.appendChild(makeEl("span", "", actual + "g / " + target + "g (" + pct + "%)"));
         wrap.appendChild(top);
         const track = makeEl("div", "macro-track");
@@ -5556,7 +5562,7 @@
 
         container.appendChild(buildMacroBar("Protein", tot.protein_g || 0, t.protein_g || 1, "protein"));
         container.appendChild(buildMacroBar("Carbs", tot.carbs_g || 0, t.carbs_g || 1, "carbs"));
-        container.appendChild(makeEl("div", "muted-note", "Calories: ~" + (tot.calories || 0) + " kcal · Fat: " + (tot.fat_g || 0) + "g · Est. total: Rs " + formatRsCompact(tot.price || "0")));
+        container.appendChild(makeEl("div", "muted-note", "Calories: ~" + (tot.calories || 0) + " kcal (~est.) · Fat: ~" + (tot.fat_g || 0) + "g (~est.) · Est. total: Rs " + formatRsCompact(tot.price || "0")));
 
         const spacer = makeEl("div");
         spacer.style.height = "10px";
@@ -5568,7 +5574,7 @@
             const row = makeEl("div", "cart-rest");
             row.style.marginBottom = "0";
             row.appendChild(makeEl("span", "", d.name + " · Rs " + formatRsCompact(d.price)));
-            row.appendChild(makeEl("span", "badge badge-open", d.nutrition.protein_g + "g P / " + d.nutrition.carbs_g + "g C"));
+            row.appendChild(makeEl("span", "badge badge-open", d.nutrition.protein_g + "g P / " + d.nutrition.carbs_g + "g C ~est."));
             c.appendChild(row);
             c.appendChild(makeEl("div", "cart-item-sub", d.restaurant_name + " · " + (d.nutrition.tags || []).join(", ")));
             const acts = makeEl("div", "sched-actions");
@@ -5586,7 +5592,7 @@
             const row = makeEl("div", "cart-rest");
             row.style.marginBottom = "0";
             row.appendChild(makeEl("span", "", m.meal_slot.toUpperCase() + ": " + m.quantity + "× " + d.name));
-            row.appendChild(makeEl("span", "badge badge-accent", m.subtotal_protein_g + "g P · " + m.subtotal_carbs_g + "g C"));
+            row.appendChild(makeEl("span", "badge badge-accent", m.subtotal_protein_g + "g P · " + m.subtotal_carbs_g + "g C ~est."));
             c.appendChild(row);
             c.appendChild(makeEl("div", "cart-item-sub", d.restaurant_name + " · Rs " + formatRsCompact(m.subtotal_price) + " · ~" + m.subtotal_calories + " kcal"));
             const acts = makeEl("div", "sched-actions");
@@ -5723,60 +5729,71 @@
           return wrap;
         }
 
-        if (assist.kind === "history_first" || assist.kind === "schedule_draft") {
-          const hist = assist.history || {};
+        if (assist.kind === "history_first" || assist.kind === "schedule_draft" || assist.kind === "combined_smart") {
+          const hist = assist.history || null;
           const parsed = assist.parsed || null;
-          const titleRow = makeEl("div", "inline-smart-title");
-          titleRow.appendChild(
-            makeEl(
-              "span",
-              "",
-              hist.has_history ? "History-First Recommendations (" + (hist.meal_slot || "meal") + ")" : "Popular Safe Picks (" + (hist.meal_slot || "meal") + ")"
-            )
-          );
-          if (parsed && parsed.cadence) {
-            titleRow.appendChild(makeEl("span", "badge badge-accent", parsed.cadence.replace(/_/g, " ")));
-          }
-          wrap.appendChild(titleRow);
+          if (hist) {
+            const titleRow = makeEl("div", "inline-smart-title");
+            titleRow.appendChild(
+              makeEl(
+                "span",
+                "",
+                hist.has_history ? "History-First Recommendations (" + (hist.meal_slot || "meal") + ")" : "Popular Safe Picks (" + (hist.meal_slot || "meal") + ")"
+              )
+            );
+            if (parsed && parsed.cadence) {
+              titleRow.appendChild(makeEl("span", "badge badge-accent", parsed.cadence.replace(/_/g, " ")));
+            }
+            wrap.appendChild(titleRow);
 
-          const recs = Array.isArray(hist.recommendations) ? hist.recommendations : [];
-          recs.forEach((rec) => {
-            const row = makeEl("div", "reorder-row");
-            const top = makeEl("div", "reorder-row-top");
-            top.appendChild(makeEl("span", "", rec.restaurant_name + " · Rs " + formatRsCompact(rec.estimated_total)));
-            top.appendChild(makeEl("span", "badge " + (rec.is_open ? "badge-open" : "badge-closed"), rec.is_open ? "Open" : "Closed"));
-            row.appendChild(top);
-            const itStr = (rec.items || []).map((it) => it.quantity + "× " + it.dish_name).join(", ");
-            row.appendChild(makeEl("div", "cart-item-sub", itStr + (rec.order_count > 0 ? " · ordered " + rec.order_count + "×" : "")));
+            const recs = Array.isArray(hist.recommendations) ? hist.recommendations : [];
+            recs.forEach((rec) => {
+              const row = makeEl("div", "reorder-row");
+              const top = makeEl("div", "reorder-row-top");
+              top.appendChild(makeEl("span", "", rec.restaurant_name + " · Rs " + formatRsCompact(rec.estimated_total)));
+              top.appendChild(makeEl("span", "badge " + (rec.is_open ? "badge-open" : "badge-closed"), rec.is_open ? "Open" : "Closed"));
+              row.appendChild(top);
+              const itStr = (rec.items || []).map((it) => it.quantity + "× " + it.dish_name).join(", ");
+              row.appendChild(makeEl("div", "cart-item-sub", itStr + (rec.order_count > 0 ? " · ordered " + rec.order_count + "×" : "")));
 
-            const acts = makeEl("div", "sched-actions");
-            const againBtn = makeEl("button", "btn btn-primary btn-xs", "Order Again");
-            againBtn.type = "button";
-            againBtn.addEventListener("click", async () => {
-              if (rec.items && rec.items[0]) {
-                await addDishToCart(rec.items[0].dish_id, againBtn);
-                openCartDrawer();
-              }
-            });
-            acts.appendChild(againBtn);
-
-            const schedBtn = makeEl("button", "btn btn-secondary btn-xs", "Use for This Schedule");
-            schedBtn.type = "button";
-            schedBtn.addEventListener("click", () => {
-              openScheduleModal({
-                restaurant_name: rec.restaurant_name,
-                items: rec.items,
-                cadence: (parsed && parsed.cadence) || "daily",
-                suggested_time: (parsed && parsed.suggested_time) || "13:00",
-                target_date: parsed && parsed.target_date,
-                days_of_week: (parsed && parsed.days_of_week) || [],
-                estimated_total: rec.estimated_total
+              const acts = makeEl("div", "sched-actions");
+              const againBtn = makeEl("button", "btn btn-primary btn-xs", "Order Again");
+              againBtn.type = "button";
+              againBtn.addEventListener("click", async () => {
+                if (rec.items && rec.items[0]) {
+                  await addDishToCart(rec.items[0].dish_id, againBtn);
+                  openCartDrawer();
+                }
               });
+              acts.appendChild(againBtn);
+
+              const schedBtn = makeEl("button", "btn btn-secondary btn-xs", "Use for This Schedule");
+              schedBtn.type = "button";
+              schedBtn.addEventListener("click", () => {
+                openScheduleModal({
+                  restaurant_name: rec.restaurant_name,
+                  items: rec.items,
+                  cadence: (parsed && parsed.cadence) || "daily",
+                  suggested_time: (parsed && parsed.suggested_time) || "13:00",
+                  target_date: parsed && parsed.target_date,
+                  days_of_week: (parsed && parsed.days_of_week) || [],
+                  estimated_total: rec.estimated_total
+                });
+              });
+              acts.appendChild(schedBtn);
+              row.appendChild(acts);
+              wrap.appendChild(row);
             });
-            acts.appendChild(schedBtn);
-            row.appendChild(acts);
-            wrap.appendChild(row);
-          });
+          }
+
+          if (assist.plan) {
+            const planWrap = makeEl("div");
+            planWrap.style.marginTop = "8px";
+            planWrap.style.paddingTop = "8px";
+            planWrap.style.borderTop = "1px solid var(--border)";
+            renderDietPlan(assist.plan, planWrap);
+            wrap.appendChild(planWrap);
+          }
 
           const browseBtn = makeEl("button", "btn btn-ghost btn-xs", "Browse New Options →");
           browseBtn.type = "button";

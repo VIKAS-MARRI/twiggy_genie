@@ -15,16 +15,20 @@ Security invariants:
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+import logging
 import math
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Annotated, Any
+
+import anyio
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -55,7 +59,26 @@ from db import close_pool, get_connection
 from genie import ensure_genie_tables, register_genie_routes
 from mcp_server import create_mcp_route, mcp_lifespan
 from orders import register_order_routes
-from smart_features import ensure_smart_tables, register_smart_routes
+from smart_features import (
+    SCHEDULE_RUNNER_INTERVAL_SECONDS,
+    ensure_smart_tables,
+    process_due_schedules,
+    register_smart_routes,
+    should_run_schedule_worker,
+)
+
+_main_logger = logging.getLogger("twiggy.main")
+
+
+async def _schedule_worker_loop(interval_seconds: float) -> None:
+    while True:
+        try:
+            await anyio.to_thread.run_sync(process_due_schedules)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _main_logger.warning("schedule_worker_error err=%s", str(exc)[:200])
+        await asyncio.sleep(max(1.0, interval_seconds))
 
 
 @asynccontextmanager
@@ -63,10 +86,22 @@ async def lifespan(_app: FastAPI):
     ensure_cart_constraint_columns()
     ensure_genie_tables()
     ensure_smart_tables()
+    worker_task: asyncio.Task[None] | None = None
+    if should_run_schedule_worker():
+        raw_interval = os.getenv("SCHEDULE_RUNNER_INTERVAL_SECONDS", str(SCHEDULE_RUNNER_INTERVAL_SECONDS))
+        try:
+            interval_s = max(1.0, float(raw_interval))
+        except ValueError:
+            interval_s = SCHEDULE_RUNNER_INTERVAL_SECONDS
+        worker_task = asyncio.create_task(_schedule_worker_loop(interval_s))
     try:
         async with mcp_lifespan():
             yield
     finally:
+        if worker_task is not None:
+            worker_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker_task
         close_pool()
 
 

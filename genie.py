@@ -2625,7 +2625,14 @@ def _build_system_prompt(
         "'no' to cancel.\n"
         "9. If a user has an unsupported allergen (e.g. fish) or a dish violates diet/allergens "
         "(including allergens stated in chat), clearly explain why no safe option is available or "
-        "refuse safely."
+        "refuse safely.\n"
+        "10. History-first ordering & scheduling: For casual ordering prompts (e.g., 'what should "
+        "I eat for lunch?'), check the user's recent orders and top favorite dishes in the live "
+        "state snapshot first before suggesting new restaurants. Never create or activate a "
+        "one-time or recurring schedule without showing a structured confirmation summary (items, "
+        "restaurant, cadence, date/time, pre-dispatch check status, estimated price) and getting "
+        "explicit user confirmation. Label any calculated nutrition or macro numbers as ~est. "
+        "estimates, never lab-verified facts."
     )
     if active_constraints_block:
         prompt += f"\n\n{active_constraints_block}"

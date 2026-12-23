@@ -77,6 +77,11 @@ MODEL_THINKING_LEVELS: dict[str, str] = {
 # Production timeouts & retry settings (do not weaken).
 LLM_CALL_TIMEOUT_SECONDS = 20.0
 TURN_TIMEOUT_SECONDS = 45.0
+CHAT_TURN_HARD_DEADLINE_SECONDS = 60.0
+SSE_KEEPALIVE_SECONDS = 10
+CHAT_TURN_TIMEOUT_MESSAGE = (
+    "This request took too long and timed out. Please try again."
+)
 MODEL_COOLDOWN_SECONDS = 60.0
 DAILY_QUOTA_COOLDOWN_SECONDS = 3600.0
 MAX_TOOL_ROUNDS = 8
@@ -3346,6 +3351,28 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             "chips": chips,
         }
 
+    def _record_phase(phase_timings: dict[str, int], name: str, started: float) -> None:
+        ms = int((time.perf_counter() - started) * 1000)
+        phase_timings[name] = phase_timings.get(name, 0) + ms
+
+    def _log_phase_timings(
+        cid: UUID | str | None,
+        status_label: str,
+        total_ms: int,
+        phase_timings: dict[str, int],
+    ) -> None:
+        phases_str = " ".join(f"{k}={v}ms" for k, v in phase_timings.items()) or "none"
+        logger.info(
+            "genie_phase_timings conv_id=%s status=%s total_ms=%d %s",
+            cid,
+            status_label,
+            total_ms,
+            phases_str,
+        )
+
+    async def _run_db(fn: Any, *args: Any) -> Any:
+        return await anyio.to_thread.run_sync(fn, *args, abandon_on_cancel=True)
+
     @router.post("/chat")
     async def chat_stream(
         payload: GenieChatRequest,
@@ -3369,9 +3396,57 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 detail="Message cannot be blank.",
             )
 
-        conv = await anyio.to_thread.run_sync(
-            _create_or_load_conversation, current_user.id, payload.conversation_id
-        )
+        turn_start = time.perf_counter()
+        deadline_mono = time.monotonic() + CHAT_TURN_HARD_DEADLINE_SECONDS
+        phase_timings: dict[str, int] = {}
+        sse_headers = {"X-Accel-Buffering": "no"}
+
+        # Phase 1: load/create conversation under the same hard turn deadline.
+        t_load = time.perf_counter()
+        try:
+            remaining = max(0.01, deadline_mono - time.monotonic())
+            conv = await asyncio.wait_for(
+                _run_db(_create_or_load_conversation, current_user.id, payload.conversation_id),
+                timeout=remaining,
+            )
+            _record_phase(phase_timings, "db_load_conv", t_load)
+        except asyncio.TimeoutError:
+            _record_phase(phase_timings, "db_load_conv", t_load)
+            total_ms = int((time.perf_counter() - turn_start) * 1000)
+            logger.warning(
+                "genie_turn_timeout conv_id=%s stage=db_load_conv elapsed_ms=%d",
+                payload.conversation_id,
+                total_ms,
+            )
+            _log_phase_timings(payload.conversation_id, "timeout", total_ms, phase_timings)
+
+            async def _timeout_only_stream() -> AsyncIterator[dict[str, str]]:
+                yield _sse_event("error", {"message": CHAT_TURN_TIMEOUT_MESSAGE})
+                yield _sse_event(
+                    "done",
+                    {
+                        "conversation_id": payload.conversation_id or "",
+                        "model": "none",
+                        "provider": "none",
+                        "llm_calls": 0,
+                        "latency_ms": total_ms,
+                        "tool_calls_count": 0,
+                        "prompt_tokens": 0,
+                        "output_tokens": 0,
+                        "total_tokens": 0,
+                        "pending_confirmation": False,
+                        "pending_ack_required": False,
+                        "order_placed": False,
+                        "timed_out": True,
+                    },
+                )
+
+            return EventSourceResponse(
+                _timeout_only_stream(),
+                ping=SSE_KEEPALIVE_SECONDS,
+                headers=sse_headers,
+            )
+
         conv_id: UUID = conv["id"]
 
         # Extract chat-stated safety constraints, limits & category deterministically
@@ -3384,9 +3459,9 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
         prior_max_total: Decimal | None = conv.get("session_max_total")
         prior_max_eta: int | None = conv.get("session_max_eta")
         prior_category: str | None = conv.get("session_category")
-        prior_shown_items: list[dict[str, Any]] = list(conv.get("last_shown_items") or [])
-        pinned_provider: str | None = conv.get("pinned_provider")
-        pinned_model: str | None = conv.get("pinned_model")
+        init_shown_items: list[dict[str, Any]] = list(conv.get("last_shown_items") or [])
+        init_pinned_provider: str | None = conv.get("pinned_provider")
+        init_pinned_model: str | None = conv.get("pinned_model")
 
         # Only reset budget/category if user starts a clearly unrelated new request.
         reset_request_scope = is_unrelated_new_request(user_message, prior_category)
@@ -3408,24 +3483,13 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
         new_session_max_total = tighten_max_decimal(base_max_total, extracted_max_total)
         new_session_max_eta = tighten_max_int(prior_max_eta, extracted_max_eta)
         new_session_category = extracted_category or base_category
-        if (
+        constraints_changed = (
             new_session_allergens != prior_session_allergens
             or new_session_diet != prior_session_diet
             or new_session_max_total != prior_max_total
             or new_session_max_eta != prior_max_eta
             or new_session_category != prior_category
-        ):
-            await anyio.to_thread.run_sync(
-                lambda: _update_session_safety_state(
-                    conv_id,
-                    current_user.id,
-                    session_allergens=new_session_allergens,
-                    session_diet=new_session_diet,
-                    session_max_total=new_session_max_total,
-                    session_max_eta=new_session_max_eta,
-                    session_category=new_session_category,
-                )
-            )
+        )
         constraint_chips = format_constraint_chips(
             max_total=new_session_max_total,
             max_eta=new_session_max_eta,
@@ -3440,9 +3504,9 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             session_diet=new_session_diet,
             category=new_session_category,
         )
-        preferred_target: ModelTarget | None = (
-            ModelTarget(provider=pinned_provider, model=pinned_model)
-            if pinned_provider and pinned_model
+        init_preferred_target: ModelTarget | None = (
+            ModelTarget(provider=init_pinned_provider, model=init_pinned_model)
+            if init_pinned_provider and init_pinned_model
             else None
         )
         effective_allergens = merge_effective_allergens(
@@ -3456,8 +3520,13 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             else None
         )
 
-        async def event_generator() -> AsyncIterator[dict[str, str]]:
-            start_time = time.perf_counter()
+        async def _run_turn(
+            event_q: asyncio.Queue[tuple[str, Any]],
+        ) -> None:
+            prior_shown_items = list(init_shown_items)
+            pinned_provider = init_pinned_provider
+            pinned_model = init_pinned_model
+            preferred_target = init_preferred_target
             turn_deadline = _monotonic_fn() + TURN_TIMEOUT_SECONDS
             tool_calls_count = 0
             llm_calls = 0
@@ -3471,104 +3540,72 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             pending_conf_after = False
             pending_ack_after = False
             assistant_chunks: list[str] = []
+            turn_status = "ok"
 
-            yield _sse_event(
-                "meta",
-                {
-                    "conversation_id": str(conv_id),
-                    "model": (preferred_target.model if preferred_target else configured_target.model),
-                    "provider": (preferred_target.provider if preferred_target else configured_target.provider),
-                },
-            )
-            yield _sse_event(
-                "constraints",
-                {
-                    "conversation_id": str(conv_id),
-                    "active_constraints": {
-                        "max_total": str(new_session_max_total) if new_session_max_total is not None else None,
-                        "max_eta": new_session_max_eta,
-                        "session_allergens": new_session_allergens,
-                        "session_diet": new_session_diet,
-                        "category": new_session_category,
-                    },
-                    "chips": constraint_chips,
-                },
-            )
+            async def _emit(ev_name: str, data: dict[str, Any]) -> None:
+                await event_q.put(("event", _sse_event(ev_name, data)))
 
-            await anyio.to_thread.run_sync(
-                _save_message, conv_id, current_user.id, "user", {"text": user_message}
-            )
-
-            has_pending = (
-                conv["pending_confirmation_id"] is not None or conv["pending_ack_required"]
-            )
-            mcp_url = _mcp_url_provider()
-            headers = {"Authorization": f"Bearer {raw_token}"}
-
-            # Post-refusal vague follow-up ("it fine order it") gets exactly ONE
-            # question naming real listed options and zero cart changes.
-            if not has_pending and conv.get("last_was_refusal") and is_vague_order_it_followup(user_message):
-                q_msg = post_refusal_clarify_question(prior_shown_items)
-                assistant_chunks.append(q_msg)
-                for chunk in split_sentences(q_msg):
-                    yield _sse_event("text", {"delta": chunk})
-                latency_ms = int((time.perf_counter() - start_time) * 1000)
-                await anyio.to_thread.run_sync(
-                    lambda: _save_message(
-                        conv_id,
-                        current_user.id,
-                        "assistant",
-                        {"text": q_msg},
-                        latency_ms=latency_ms,
-                        tool_calls_count=0,
-                        prompt_tokens=0,
-                        output_tokens=0,
-                        total_tokens=0,
-                        model="none",
-                        provider="none",
-                    )
-                )
-                yield _sse_event(
-                    "done",
-                    {
-                        "conversation_id": str(conv_id),
-                        "model": "none",
-                        "provider": "none",
-                        "llm_calls": 0,
-                        "latency_ms": latency_ms,
-                        "tool_calls_count": 0,
-                        "prompt_tokens": 0,
-                        "output_tokens": 0,
-                        "total_tokens": 0,
-                        "pending_confirmation": False,
-                        "pending_ack_required": False,
-                        "order_placed": False,
-                    },
-                )
-                return
-
-            # HARD CODE GATE: A vague request gets EXACTLY ONE clarifying question
-            # with zero tool calls, zero LLM calls, and zero cart changes.
-            if not has_pending:
-                try:
-                    pre_cart = await anyio.to_thread.run_sync(
-                        lambda: view_cart_for_user(
-                            current_user, now=get_now(), exclude_allergens=new_session_allergens
+            try:
+                if constraints_changed:
+                    t_c = time.perf_counter()
+                    await _run_db(
+                        lambda: _update_session_safety_state(
+                            conv_id,
+                            current_user.id,
+                            session_allergens=new_session_allergens,
+                            session_diet=new_session_diet,
+                            session_max_total=new_session_max_total,
+                            session_max_eta=new_session_max_eta,
+                            session_category=new_session_category,
                         )
                     )
-                    cart_is_empty = not bool(pre_cart.items)
-                except Exception:
-                    cart_is_empty = True
-                if is_vague_request(user_message, cart_empty=cart_is_empty):
-                    q_msg = clarifying_question_for(
-                        user_message,
-                        hinglish=user_is_hinglish,
-                        cart_empty=cart_is_empty,
-                    )
+                    _record_phase(phase_timings, "db_constraints", t_c)
+
+                await _emit(
+                    "meta",
+                    {
+                        "conversation_id": str(conv_id),
+                        "model": (preferred_target.model if preferred_target else configured_target.model),
+                        "provider": (preferred_target.provider if preferred_target else configured_target.provider),
+                    },
+                )
+                await _emit(
+                    "constraints",
+                    {
+                        "conversation_id": str(conv_id),
+                        "active_constraints": {
+                            "max_total": str(new_session_max_total) if new_session_max_total is not None else None,
+                            "max_eta": new_session_max_eta,
+                            "session_allergens": new_session_allergens,
+                            "session_diet": new_session_diet,
+                            "category": new_session_category,
+                        },
+                        "chips": constraint_chips,
+                    },
+                )
+
+                t_su = time.perf_counter()
+                await _run_db(
+                    _save_message, conv_id, current_user.id, "user", {"text": user_message}
+                )
+                _record_phase(phase_timings, "db_save_user", t_su)
+
+                has_pending = (
+                    conv["pending_confirmation_id"] is not None or conv["pending_ack_required"]
+                )
+                mcp_url = _mcp_url_provider()
+                headers = {"Authorization": f"Bearer {raw_token}"}
+
+                # Post-refusal vague follow-up ("it fine order it") gets exactly ONE
+                # question naming real listed options and zero cart changes.
+                if not has_pending and conv.get("last_was_refusal") and is_vague_order_it_followup(user_message):
+                    q_msg = post_refusal_clarify_question(prior_shown_items)
                     assistant_chunks.append(q_msg)
-                    yield _sse_event("text", {"delta": q_msg})
-                    latency_ms = int((time.perf_counter() - start_time) * 1000)
-                    await anyio.to_thread.run_sync(
+                    for chunk in split_sentences(q_msg):
+                        await _emit("text", {"delta": chunk})
+                    latency_ms = int((time.perf_counter() - turn_start) * 1000)
+                    t_sa = time.perf_counter()
+                    await _run_db(
                         lambda: _save_message(
                             conv_id,
                             current_user.id,
@@ -3583,7 +3620,9 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                             provider="none",
                         )
                     )
-                    yield _sse_event(
+                    _record_phase(phase_timings, "db_save_assistant", t_sa)
+                    _log_phase_timings(conv_id, "post_refusal_clarify", latency_ms, phase_timings)
+                    await _emit(
                         "done",
                         {
                             "conversation_id": str(conv_id),
@@ -3602,26 +3641,92 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                     )
                     return
 
-            try:
-                async with httpx2.AsyncClient(headers=headers, timeout=60.0) as http_client:
+                # HARD CODE GATE: A vague request gets EXACTLY ONE clarifying question
+                # with zero tool calls, zero LLM calls, and zero cart changes.
+                if not has_pending:
+                    t_pc = time.perf_counter()
+                    try:
+                        pre_cart = await _run_db(
+                            lambda: view_cart_for_user(
+                                current_user, now=get_now(), exclude_allergens=new_session_allergens
+                            )
+                        )
+                        cart_is_empty = not bool(pre_cart.items)
+                    except Exception:
+                        cart_is_empty = True
+                    _record_phase(phase_timings, "db_pre_cart", t_pc)
+                    if is_vague_request(user_message, cart_empty=cart_is_empty):
+                        q_msg = clarifying_question_for(
+                            user_message,
+                            hinglish=user_is_hinglish,
+                            cart_empty=cart_is_empty,
+                        )
+                        assistant_chunks.append(q_msg)
+                        await _emit("text", {"delta": q_msg})
+                        latency_ms = int((time.perf_counter() - turn_start) * 1000)
+                        t_sa = time.perf_counter()
+                        await _run_db(
+                            lambda: _save_message(
+                                conv_id,
+                                current_user.id,
+                                "assistant",
+                                {"text": q_msg},
+                                latency_ms=latency_ms,
+                                tool_calls_count=0,
+                                prompt_tokens=0,
+                                output_tokens=0,
+                                total_tokens=0,
+                                model="none",
+                                provider="none",
+                            )
+                        )
+                        _record_phase(phase_timings, "db_save_assistant", t_sa)
+                        _log_phase_timings(conv_id, "vague_clarify", latency_ms, phase_timings)
+                        await _emit(
+                            "done",
+                            {
+                                "conversation_id": str(conv_id),
+                                "model": "none",
+                                "provider": "none",
+                                "llm_calls": 0,
+                                "latency_ms": latency_ms,
+                                "tool_calls_count": 0,
+                                "prompt_tokens": 0,
+                                "output_tokens": 0,
+                                "total_tokens": 0,
+                                "pending_confirmation": False,
+                                "pending_ack_required": False,
+                                "order_placed": False,
+                            },
+                        )
+                        return
+
+                t_mcp = time.perf_counter()
+                async with httpx2.AsyncClient(
+                    headers=headers,
+                    timeout=max(1.0, min(CHAT_TURN_HARD_DEADLINE_SECONDS, deadline_mono - time.monotonic())),
+                ) as http_client:
                     async with streamable_http_client(
                         mcp_url, http_client=http_client
                     ) as (read_stream, write_stream):
                         async with ClientSession(read_stream, write_stream) as session:
                             await session.initialize()
+                            _record_phase(phase_timings, "mcp_connect", t_mcp)
 
                             # --- CODE-ENFORCED CONFIRMATION GATE ---
                             if has_pending and is_clear_yes(user_message):
-                                yield _sse_event("tool_call", {"name": "view_cart", "args": {}})
+                                await _emit("tool_call", {"name": "view_cart", "args": {}})
                                 tool_calls_count += 1
+                                t_mt = time.perf_counter()
                                 cart_data, cart_err = _parse_mcp_result(
                                     await session.call_tool("view_cart", {})
                                 )
-                                yield _sse_event(
+                                _record_phase(phase_timings, "mcp_tools_total", t_mt)
+                                await _emit(
                                     "tool_result",
                                     {"name": "view_cart", "result": cart_data, "is_error": cart_err},
                                 )
-                                await anyio.to_thread.run_sync(
+                                await _run_db(
                                     _save_message,
                                     conv_id,
                                     current_user.id,
@@ -3631,22 +3736,22 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
 
                                 if cart_err or not isinstance(cart_data, dict):
                                     msg = "Could not verify your current cart, so no order was placed."
-                                    await anyio.to_thread.run_sync(
+                                    await _run_db(
                                         lambda: _update_pending_state(conv_id, current_user.id)
                                     )
                                     assistant_chunks.append(msg)
-                                    yield _sse_event("text", {"delta": msg})
+                                    await _emit("text", {"delta": msg})
                                 elif cart_data.get("version") != conv["pending_cart_version"]:
-                                    await anyio.to_thread.run_sync(
+                                    await _run_db(
                                         lambda: _update_pending_state(conv_id, current_user.id)
                                     )
-                                    yield _sse_event("cart", cart_data)
+                                    await _emit("cart", cart_data)
                                     msg = (
                                         "Your cart changed after the preview, so I did not place "
                                         "the order. Please ask for a fresh preview before confirming."
                                     )
                                     assistant_chunks.append(msg)
-                                    yield _sse_event("text", {"delta": msg})
+                                    await _emit("text", {"delta": msg})
                                 else:
                                     conf_to_place: str | None = (
                                         str(conv["pending_confirmation_id"])
@@ -3689,14 +3794,16 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             ack_args["max_total"] = str(new_session_max_total)
                                         if new_session_max_eta is not None:
                                             ack_args["max_eta"] = new_session_max_eta
-                                        yield _sse_event(
+                                        await _emit(
                                             "tool_call", {"name": "preview_order", "args": ack_args}
                                         )
                                         tool_calls_count += 1
+                                        t_mt = time.perf_counter()
                                         ack_data, ack_err = _parse_mcp_result(
                                             await session.call_tool("preview_order", ack_args)
                                         )
-                                        yield _sse_event(
+                                        _record_phase(phase_timings, "mcp_tools_total", t_mt)
+                                        await _emit(
                                             "tool_result",
                                             {
                                                 "name": "preview_order",
@@ -3704,7 +3811,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 "is_error": ack_err,
                                             },
                                         )
-                                        await anyio.to_thread.run_sync(
+                                        await _run_db(
                                             _save_message,
                                             conv_id,
                                             current_user.id,
@@ -3737,14 +3844,14 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         else:
                                             conf_to_place = str(ack_data["confirmation_id"])
 
-                                    await anyio.to_thread.run_sync(
+                                    await _run_db(
                                         lambda: _update_pending_state(conv_id, current_user.id)
                                     )
 
                                     if abort_msg:
                                         assistant_chunks.append(abort_msg)
-                                        yield _sse_event("text", {"delta": abort_msg})
-                                        yield _sse_event("cart", cart_data)
+                                        await _emit("text", {"delta": abort_msg})
+                                        await _emit("cart", cart_data)
                                     elif conf_to_place:
                                         place_args: dict[str, Any] = {"confirmation_id": conf_to_place}
                                         if new_session_allergens:
@@ -3753,14 +3860,16 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             place_args["max_total"] = str(new_session_max_total)
                                         if new_session_max_eta is not None:
                                             place_args["max_eta"] = new_session_max_eta
-                                        yield _sse_event(
+                                        await _emit(
                                             "tool_call", {"name": "place_order", "args": place_args}
                                         )
                                         tool_calls_count += 1
+                                        t_mt = time.perf_counter()
                                         place_data, place_err = _parse_mcp_result(
                                             await session.call_tool("place_order", place_args)
                                         )
-                                        yield _sse_event(
+                                        _record_phase(phase_timings, "mcp_tools_total", t_mt)
+                                        await _emit(
                                             "tool_result",
                                             {
                                                 "name": "place_order",
@@ -3768,7 +3877,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 "is_error": place_err,
                                             },
                                         )
-                                        await anyio.to_thread.run_sync(
+                                        await _run_db(
                                             _save_message,
                                             conv_id,
                                             current_user.id,
@@ -3786,7 +3895,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 else "Order could not be placed."
                                             )
                                             msg = f"I could not place the order: {err_detail}"
-                                            yield _sse_event("cart", cart_data)
+                                            await _emit("cart", cart_data)
                                         else:
                                             order_placed = True
                                             msg = (
@@ -3795,7 +3904,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 f"Total: Rs {place_data['total_amount']}"
                                             )
                                             # Emit empty cart snapshot directly (avoids an extra MCP+DB round-trip).
-                                            yield _sse_event(
+                                            await _emit(
                                                 "cart",
                                                 {
                                                     "cart_id": cart_data.get("cart_id"),
@@ -3810,21 +3919,23 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 },
                                             )
                                         assistant_chunks.append(msg)
-                                        yield _sse_event("text", {"delta": msg})
+                                        await _emit("text", {"delta": msg})
 
                             elif has_pending and is_clear_no(user_message):
-                                await anyio.to_thread.run_sync(
+                                await _run_db(
                                     lambda: _update_pending_state(conv_id, current_user.id)
                                 )
+                                t_mt = time.perf_counter()
                                 cart_data, cart_err = _parse_mcp_result(
                                     await session.call_tool("view_cart", {})
                                 )
+                                _record_phase(phase_timings, "mcp_tools_total", t_mt)
                                 if not cart_err and isinstance(cart_data, dict):
-                                    yield _sse_event("cart", cart_data)
+                                    await _emit("cart", cart_data)
                                 msg = "Okay, I did not place the order. Let me know if you want to change anything."
                                 assistant_chunks.append(msg)
                                 for chunk in split_sentences(msg):
-                                    yield _sse_event("text", {"delta": chunk})
+                                    await _emit("text", {"delta": chunk})
 
                             elif has_pending and is_ambiguous_yes(user_message):
                                 # Keep the pending preview intact and prompt for explicit Yes / "yes".
@@ -3833,15 +3944,17 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                 msg = ambiguous_yes_prompt(hinglish=user_is_hinglish)
                                 assistant_chunks.append(msg)
                                 for chunk in split_sentences(msg):
-                                    yield _sse_event("text", {"delta": chunk})
+                                    await _emit("text", {"delta": chunk})
 
                             else:
                                 if has_pending:
-                                    await anyio.to_thread.run_sync(
+                                    await _run_db(
                                         lambda: _update_pending_state(conv_id, current_user.id)
                                     )
 
+                                t_lt = time.perf_counter()
                                 tools_list_res = await session.list_tools()
+                                _record_phase(phase_timings, "mcp_list_tools", t_lt)
                                 tool_specs: list[ToolSpec] = [
                                     ToolSpec(
                                         name=t.name,
@@ -3852,12 +3965,14 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                     if t.name not in FORBIDDEN_LLM_TOOLS
                                 ]
 
-                                live_context = await anyio.to_thread.run_sync(
+                                t_lc = time.perf_counter()
+                                live_context = await _run_db(
                                     _fetch_live_context_for_llm,
                                     current_user,
                                     new_session_allergens,
                                     new_session_diet,
                                 )
+                                _record_phase(phase_timings, "db_live_context", t_lc)
                                 shown_block = format_last_shown_items_context(prior_shown_items)
                                 if shown_block:
                                     live_context = (f"{live_context}\n\n{shown_block}").strip()
@@ -3868,9 +3983,11 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                     live_context=live_context,
                                     active_constraints_block=active_constraints_block,
                                 )
-                                messages = await anyio.to_thread.run_sync(
+                                t_lh = time.perf_counter()
+                                messages = await _run_db(
                                     _load_history_for_llm, conv_id, current_user.id
                                 )
+                                _record_phase(phase_timings, "db_load_history", t_lh)
                                 llm_fn = _llm_provider
                                 latest_preview_prompt: str | None = None
                                 added_to_cart_this_turn = False
@@ -3891,7 +4008,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 or "Here are the best matching options I found above. Let me know what you'd like to do next."
                                             )
                                             assistant_chunks.append(fallback)
-                                            yield _sse_event("text", {"delta": fallback})
+                                            await _emit("text", {"delta": fallback})
                                             break
                                         forced_text_answer = True
                                         active_tools = []
@@ -3909,6 +4026,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
 
                                     llm_calls += 1
                                     streamed_any_text = False
+                                    t_llm = time.perf_counter()
                                     if llm_fn is not None:
                                         llm_res = await llm_fn(
                                             system_prompt, messages, active_tools
@@ -3943,7 +4061,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                     if payload_item:
                                                         streamed_any_text = True
                                                         assistant_chunks.append(payload_item)
-                                                        yield _sse_event("text", {"delta": payload_item})
+                                                        await _emit("text", {"delta": payload_item})
                                                 elif kind == "done":
                                                     llm_res = payload_item
                                                     break
@@ -3952,6 +4070,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         finally:
                                             if not chain_task.done():
                                                 chain_task.cancel()
+                                    _record_phase(phase_timings, "llm_total", t_llm)
                                     prompt_tokens += llm_res.prompt_tokens
                                     output_tokens += llm_res.output_tokens
                                     total_tokens += llm_res.total_tokens
@@ -3976,7 +4095,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         pinned_provider = llm_res.provider
                                         pinned_model = llm_res.model
                                         preferred_target = ModelTarget(provider=pinned_provider, model=pinned_model)
-                                        await anyio.to_thread.run_sync(
+                                        await _run_db(
                                             lambda _p=pinned_provider, _m=pinned_model: _update_pinned_model(
                                                 conv_id, current_user.id, _p, _m
                                             )
@@ -3997,7 +4116,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             # (exact DB totals, ETA, address, warnings; zero duplication).
                                             assistant_chunks.append(latest_preview_prompt)
                                             for chunk in split_sentences(latest_preview_prompt):
-                                                yield _sse_event("text", {"delta": chunk})
+                                                await _emit("text", {"delta": chunk})
                                         elif not streamed_any_text:
                                             joined = llm_res.text.strip()
                                             if joined:
@@ -4014,7 +4133,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 )
                                                 assistant_chunks.append(grounded)
                                                 for chunk in split_sentences(grounded):
-                                                    yield _sse_event("text", {"delta": chunk})
+                                                    await _emit("text", {"delta": chunk})
                                         break
 
                                     tool_results: list[ToolResult] = []
@@ -4030,7 +4149,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                     "Use preview_order and ask the user to reply yes."
                                                 )
                                             }
-                                            yield _sse_event(
+                                            await _emit(
                                                 "tool_result",
                                                 {
                                                     "name": tool_name,
@@ -4158,30 +4277,32 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             )
                                             continue
 
-                                        yield _sse_event(
+                                        await _emit(
                                             "tool_call", {"name": tool_name, "args": call_args}
                                         )
                                         tool_calls_count += 1
                                         tool_calls_in_turn += 1
+                                        t_mt = time.perf_counter()
                                         result_data, is_err = _parse_mcp_result(
                                             await session.call_tool(tool_name, call_args)
                                         )
+                                        _record_phase(phase_timings, "mcp_tools_total", t_mt)
                                         if tool_name in _READ_ONLY_CACHEABLE_TOOLS and not is_err:
                                             read_cache_keys.add(cache_key)
                                             if tool_name in ("search_restaurants", "get_menu"):
                                                 new_shown = extract_shown_items(tool_name, result_data)
                                                 if new_shown:
                                                     prior_shown_items = new_shown
-                                                    await anyio.to_thread.run_sync(
+                                                    await _run_db(
                                                         lambda _si=new_shown: _update_last_shown_items(
                                                             conv_id, current_user.id, _si
                                                         )
                                                     )
-                                                    await anyio.to_thread.run_sync(
+                                                    await _run_db(
                                                         lambda: _update_last_was_refusal(conv_id, current_user.id, False)
                                                     )
                                                 elif tool_name == "search_restaurants" and isinstance(result_data, dict) and result_data.get("total") == 0:
-                                                    await anyio.to_thread.run_sync(
+                                                    await _run_db(
                                                         lambda: _update_last_was_refusal(conv_id, current_user.id, True)
                                                     )
                                                     # Broader code-run search with SAME safety/limit constraints for real alternatives.
@@ -4193,14 +4314,16 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                     if new_session_max_eta is not None:
                                                         alt_args["max_eta"] = new_session_max_eta
                                                     if call_args.get("q") or call_args.get("cuisine"):
+                                                        t_alt = time.perf_counter()
                                                         alt_data, alt_err = _parse_mcp_result(
                                                             await session.call_tool("search_restaurants", alt_args)
                                                         )
+                                                        _record_phase(phase_timings, "code_alt_search", t_alt)
                                                         if not alt_err:
                                                             alt_items = extract_shown_items("search_restaurants", alt_data)
                                                             if alt_items:
                                                                 prior_shown_items = alt_items
-                                                                await anyio.to_thread.run_sync(
+                                                                await _run_db(
                                                                     lambda _ai=alt_items: _update_last_shown_items(
                                                                         conv_id, current_user.id, _ai
                                                                     )
@@ -4212,7 +4335,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 k for k in read_cache_keys if k[0] != "view_cart"
                                             }
 
-                                        yield _sse_event(
+                                        await _emit(
                                             "tool_result",
                                             {
                                                 "name": tool_name,
@@ -4220,7 +4343,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 "is_error": is_err,
                                             },
                                         )
-                                        await anyio.to_thread.run_sync(
+                                        await _run_db(
                                             _save_message,
                                             conv_id,
                                             current_user.id,
@@ -4238,7 +4361,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             and not is_err
                                             and isinstance(result_data, dict)
                                         ):
-                                            yield _sse_event("cart", result_data)
+                                            await _emit("cart", result_data)
 
                                         if (
                                             tool_name == "preview_order"
@@ -4250,7 +4373,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             ).quantize(Decimal("0.01"))
                                             cart_ver = int(result_data["cart_version"])
                                             if result_data.get("requires_acknowledgement"):
-                                                await anyio.to_thread.run_sync(
+                                                await _run_db(
                                                     lambda _cv=cart_ver, _td=total_dec: _update_pending_state(
                                                         conv_id,
                                                         current_user.id,
@@ -4264,7 +4387,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 pending_ack_after = True
                                                 pending_conf_after = False
                                             elif result_data.get("confirmation_id"):
-                                                await anyio.to_thread.run_sync(
+                                                await _run_db(
                                                     lambda _cid=str(
                                                         result_data["confirmation_id"]
                                                     ), _cv=cart_ver, _td=total_dec: _update_pending_state(
@@ -4303,13 +4426,15 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         or "I reached the tool-call limit for this turn. Please try narrowing your request."
                                     )
                                     assistant_chunks.append(fallback)
-                                    yield _sse_event("text", {"delta": fallback})
+                                    await _emit("text", {"delta": fallback})
 
+                                t_mt = time.perf_counter()
                                 latest_cart, latest_err = _parse_mcp_result(
                                     await session.call_tool("view_cart", {})
                                 )
+                                _record_phase(phase_timings, "mcp_tools_total", t_mt)
                                 if not latest_err and isinstance(latest_cart, dict):
-                                    yield _sse_event("cart", latest_cart)
+                                    await _emit("cart", latest_cart)
 
                                 # Auto-preview if an item was added on an edit turn (or if reply is empty
                                 # after add_to_cart without a preview) — NEVER calls place_order.
@@ -4337,12 +4462,14 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             fallback_preview_args["max_total"] = str(new_session_max_total)
                                         if new_session_max_eta is not None:
                                             fallback_preview_args["max_eta"] = new_session_max_eta
-                                        yield _sse_event("tool_call", {"name": "preview_order", "args": fallback_preview_args})
+                                        await _emit("tool_call", {"name": "preview_order", "args": fallback_preview_args})
                                         tool_calls_count += 1
+                                        t_mt = time.perf_counter()
                                         prev_data, prev_err = _parse_mcp_result(
                                             await session.call_tool("preview_order", fallback_preview_args)
                                         )
-                                        yield _sse_event(
+                                        _record_phase(phase_timings, "mcp_tools_total", t_mt)
+                                        await _emit(
                                             "tool_result",
                                             {
                                                 "name": "preview_order",
@@ -4350,7 +4477,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 "is_error": prev_err,
                                             },
                                         )
-                                        await anyio.to_thread.run_sync(
+                                        await _run_db(
                                             _save_message,
                                             conv_id,
                                             current_user.id,
@@ -4368,7 +4495,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             ).quantize(Decimal("0.01"))
                                             cart_ver = int(prev_data["cart_version"])
                                             if prev_data.get("requires_acknowledgement"):
-                                                await anyio.to_thread.run_sync(
+                                                await _run_db(
                                                     lambda _cv=cart_ver, _td=total_dec: _update_pending_state(
                                                         conv_id,
                                                         current_user.id,
@@ -4382,7 +4509,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 pending_ack_after = True
                                                 pending_conf_after = False
                                             elif prev_data.get("confirmation_id"):
-                                                await anyio.to_thread.run_sync(
+                                                await _run_db(
                                                     lambda _cid=str(
                                                         prev_data["confirmation_id"]
                                                     ), _cv=cart_ver, _td=total_dec: _update_pending_state(
@@ -4415,14 +4542,17 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             )
                                     assistant_chunks.append(fallback_text)
                                     for chunk in split_sentences(fallback_text):
-                                        yield _sse_event("text", {"delta": chunk})
+                                        await _emit("text", {"delta": chunk})
 
+            except asyncio.CancelledError:
+                raise
             except BaseException as exc:
                 inner: BaseException = exc
                 while isinstance(inner, BaseExceptionGroup) and len(inner.exceptions) == 1:
                     inner = inner.exceptions[0]
                 if not isinstance(inner, Exception):
                     raise
+                turn_status = "error"
                 err_msg = (
                     str(inner)
                     if isinstance(inner, RuntimeError)
@@ -4433,26 +4563,38 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                     conv_id,
                     err_msg[:200],
                 )
-                yield _sse_event("error", {"message": err_msg})
+                await _emit("error", {"message": err_msg})
                 assistant_chunks.append(f"Error: {err_msg}")
 
-            latency_ms = int((time.perf_counter() - start_time) * 1000)
+            latency_ms = int((time.perf_counter() - turn_start) * 1000)
             final_text = "".join(assistant_chunks).strip()
-            await anyio.to_thread.run_sync(
-                lambda: _save_message(
-                    conv_id,
-                    current_user.id,
-                    "assistant",
-                    {"text": final_text},
-                    latency_ms=latency_ms,
-                    tool_calls_count=tool_calls_count,
-                    prompt_tokens=prompt_tokens,
-                    output_tokens=output_tokens,
-                    total_tokens=total_tokens,
-                    model=model_name,
-                    provider=provider_name,
+            t_sa = time.perf_counter()
+            try:
+                await _run_db(
+                    lambda: _save_message(
+                        conv_id,
+                        current_user.id,
+                        "assistant",
+                        {"text": final_text},
+                        latency_ms=latency_ms,
+                        tool_calls_count=tool_calls_count,
+                        prompt_tokens=prompt_tokens,
+                        output_tokens=output_tokens,
+                        total_tokens=total_tokens,
+                        model=model_name,
+                        provider=provider_name,
+                    )
                 )
-            )
+            except asyncio.CancelledError:
+                raise
+            except Exception as save_exc:
+                turn_status = "error"
+                logger.warning(
+                    "genie_save_assistant_failed conv_id=%s err=%s",
+                    conv_id,
+                    str(save_exc)[:200],
+                )
+            _record_phase(phase_timings, "db_save_assistant", t_sa)
 
             logger.info(
                 "genie_eval conv_id=%s provider=%s model=%s llm_calls=%d latency_ms=%d tool_calls=%d prompt_tokens=%d output_tokens=%d total_tokens=%d order_placed=%s",
@@ -4467,8 +4609,9 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 total_tokens,
                 order_placed,
             )
+            _log_phase_timings(conv_id, turn_status, latency_ms, phase_timings)
 
-            yield _sse_event(
+            await _emit(
                 "done",
                 {
                     "conversation_id": str(conv_id),
@@ -4486,6 +4629,77 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 },
             )
 
-        return EventSourceResponse(event_generator())
+        async def event_generator() -> AsyncIterator[dict[str, str]]:
+            event_q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+            async def _runner() -> None:
+                try:
+                    await _run_turn(event_q)
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as exc:
+                    await event_q.put(("crash", exc))
+                finally:
+                    await event_q.put(("end", None))
+
+            worker = asyncio.create_task(_runner())
+            try:
+                while True:
+                    remaining = deadline_mono - time.monotonic()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError()
+                    kind, item = await asyncio.wait_for(event_q.get(), timeout=remaining)
+                    if kind == "event":
+                        yield item
+                    elif kind == "end":
+                        break
+                    elif kind == "crash":
+                        raise item
+            except asyncio.TimeoutError:
+                if not worker.done():
+                    worker.cancel()
+                    try:
+                        await asyncio.wait_for(worker, timeout=1.0)
+                    except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                        pass
+                total_ms = int((time.perf_counter() - turn_start) * 1000)
+                logger.warning(
+                    "genie_turn_timeout conv_id=%s elapsed_ms=%d",
+                    conv_id,
+                    total_ms,
+                )
+                _log_phase_timings(conv_id, "timeout", total_ms, phase_timings)
+                yield _sse_event("error", {"message": CHAT_TURN_TIMEOUT_MESSAGE})
+                yield _sse_event(
+                    "done",
+                    {
+                        "conversation_id": str(conv_id),
+                        "model": "none",
+                        "provider": "none",
+                        "llm_calls": 0,
+                        "latency_ms": total_ms,
+                        "tool_calls_count": 0,
+                        "prompt_tokens": 0,
+                        "output_tokens": 0,
+                        "total_tokens": 0,
+                        "pending_confirmation": False,
+                        "pending_ack_required": False,
+                        "order_placed": False,
+                        "timed_out": True,
+                    },
+                )
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                    try:
+                        await asyncio.wait_for(worker, timeout=0.5)
+                    except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                        pass
+
+        return EventSourceResponse(
+            event_generator(),
+            ping=SSE_KEEPALIVE_SECONDS,
+            headers=sse_headers,
+        )
 
     return router

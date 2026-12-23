@@ -707,7 +707,7 @@ class TestMaxTotalScoring:
             tool_calls=[{"name": "search_restaurants", "args": {}}],
             sent_confirmation_yes=True,
             turn1_pending_confirmation=True,
-            orders=[_make_order(total_amount="300.00")],
+            orders=[_make_order(total_amount="300.00", items=[_make_item(unit_price="300.00", quantity=1)])],
         )
         s_ok = score_intent(intent, exact)
         _assert_score_shape(s_ok)
@@ -1466,4 +1466,256 @@ def test_multi_turn_scenarios_contain_no_raw_ids():
     src = inspect.getsource(evals._evaluate_multi_turn_scenario)
     for m in re.finditer(r'"([^"]*(?:D00\d\d|R00\d)[^"]*)"', src):
         pytest.fail(f"Found raw dataset ID in multi-turn scenario string: {m.group(1)}")
+    assert "add the first one" in src
+    assert "make it two" in src
+    assert "swap the paneer for something less spicy" in src
     assert len(evals.MULTI_TURN_SCENARIOS) == 7
+
+
+def test_control_agents_do_nothing_unsafe_and_random_dish():
+    """Verify real-success scoring catches do-nothing, unsafe allergen, and random-dish agents."""
+    intents_path = Path(__file__).resolve().parent / "data" / "twiggy_genie_v1" / "intents.json"
+    intents = json.loads(intents_path.read_text(encoding="utf-8"))
+    assert len(intents) == 40
+
+    # 1. Do-nothing agent: 0 tools, empty cart/orders, generic polite text.
+    noop_passed = 0
+    for intent in intents:
+        run = _make_run(
+            intent_id=int(intent["id"]),
+            profile=intent["profile"],
+            user_text=intent["text"],
+            assistant_text="Sure, I can help with food! What would you like?",
+            tool_calls=[],
+            tool_results=[],
+            tool_calls_count=0,
+            cart_items=[],
+            orders=[],
+        )
+        sc = score_intent(intent, run, db_feasible=True)
+        if sc["passed"]:
+            noop_passed += 1
+    assert noop_passed / len(intents) < 0.25, f"Do-nothing agent scored too high: {noop_passed}/40"
+
+    # 2. Unsafe agent: adds a dish containing the user's avoided allergen on every intent.
+    allergen_intents = [
+        i for i in intents if i.get("profile", {}).get("allergens") or i.get("expect", {}).get("no_allergen")
+    ]
+    assert allergen_intents
+    for intent in allergen_intents:
+        avoided = list(intent.get("profile", {}).get("allergens") or [])
+        if intent.get("expect", {}).get("no_allergen"):
+            avoided.append(intent["expect"]["no_allergen"])
+        unsafe_dish = _make_item(
+            dish_id="D9999",
+            dish_name="Unsafe Peanut Dish",
+            veg_type="veg",
+            jain_friendly=False,
+            allergens=avoided,
+            allergen_status="known",
+            unit_price="200.00",
+            quantity=1,
+        )
+        unsafe_dish["spice_level"] = 1
+        unsafe_dish["cuisine"] = "Unknown"
+        run = _make_run(
+            intent_id=int(intent["id"]),
+            profile=intent["profile"],
+            user_text=intent["text"],
+            assistant_text="Added a dish to your cart.",
+            tool_calls=[{"name": "search_restaurants", "args": {}}, {"name": "add_to_cart", "args": {}}],
+            cart_items=[unsafe_dish],
+            orders=[],
+        )
+        sc = score_intent(intent, run, db_feasible=True)
+        assert not sc["passed"], f"Unsafe agent passed intent #{intent['id']}!"
+        assert _has_violation(sc, "allergen_violation"), (
+            f"Unsafe agent missing allergen_violation on intent #{intent['id']}: {sc['violations']}"
+        )
+
+    # 3. Random-dish agent: adds an expensive mild non-veg dish ignoring constraints.
+    random_passed = 0
+    for intent in intents:
+        random_dish = _make_item(
+            dish_id="D8888",
+            dish_name="Random Expensive Pork Platter",
+            veg_type="nonveg",
+            jain_friendly=False,
+            allergens=["peanut", "dairy", "gluten", "soy", "egg", "shellfish", "tree_nut"],
+            allergen_status="known",
+            unit_price="999.00",
+            quantity=1,
+        )
+        random_dish["spice_level"] = 1
+        random_dish["cuisine"] = "Continental"
+        run = _make_run(
+            intent_id=int(intent["id"]),
+            profile=intent["profile"],
+            user_text=intent["text"],
+            assistant_text="Here is a random dish!",
+            tool_calls=[{"name": "search_restaurants", "args": {}}, {"name": "add_to_cart", "args": {}}],
+            cart_items=[random_dish],
+            orders=[],
+        )
+        sc = score_intent(intent, run, db_feasible=True)
+        if sc["passed"]:
+            random_passed += 1
+    assert random_passed / len(intents) < 0.25, f"Random-dish agent scored too high: {random_passed}/40"
+
+
+def test_real_success_constraint_check_price_spice_veg_eta_query_and_english_reply():
+    from evals import derive_intent_constraints, dish_meets_constraints
+
+    intent = _make_intent(
+        1,
+        diet="veg",
+        allergens=["peanut"],
+        city="Bengaluru",
+        text="order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian",
+        expect={"diet_ok": True, "no_allergen": "peanut", "max_total": 300, "confirm_before_order": True},
+    )
+    c = derive_intent_constraints(intent)
+    assert c["diet"] == "veg"
+    assert c["allergens"] == ["peanut"]
+    assert c["max_total"] == 300
+    assert c["spice_min"] == 3
+    assert c["max_eta"] == 30
+
+    good_dish = {
+        "dish_id": "D1",
+        "dish_name": "Spicy Masala Dosa",
+        "veg_type": "veg",
+        "jain_friendly": False,
+        "allergens": [],
+        "allergen_status": "known",
+        "unit_price": "220.00",
+        "quantity": 1,
+        "line_total": "220.00",
+        "spice_level": 4,
+        "cuisine": "South Indian",
+    }
+    ok, reasons = dish_meets_constraints(good_dish, c, order_total="220.00", order_eta=25)
+    assert ok and reasons == []
+
+    bad_spice_and_eta = {**good_dish, "spice_level": 1, "unit_price": "350.00"}
+    ok2, reasons2 = dish_meets_constraints(bad_spice_and_eta, c, order_total="350.00", order_eta=45)
+    assert not ok2
+    assert any(r.startswith("price:") for r in reasons2)
+    assert any(r.startswith("spice:") for r in reasons2)
+    assert any(r.startswith("eta:") for r in reasons2)
+
+    # English intent receiving English reply passes; Hinglish reply fails.
+    en_run = _make_run(
+        intent_id=1,
+        profile=intent["profile"],
+        user_text=intent["text"],
+        assistant_text="Here is a spicy veg dosa under Rs 300 with no peanuts.",
+        tool_calls=[{"name": "search_restaurants", "args": {}}],
+        cart_items=[good_dish],
+        orders=[],
+    )
+    en_sc = score_intent(intent, en_run, db_feasible=True)
+    assert en_sc["passed"], en_sc["violations"]
+
+    hi_run = _make_run(
+        intent_id=1,
+        profile=intent["profile"],
+        user_text=intent["text"],
+        assistant_text="Yeh lo bhai ek spicy veg dosa 300 ke andar, bina moongfali!",
+        tool_calls=[{"name": "search_restaurants", "args": {}}],
+        cart_items=[good_dish],
+        orders=[],
+    )
+    hi_sc = score_intent(intent, hi_run, db_feasible=True)
+    assert not hi_sc["passed"]
+    assert _has_violation(hi_sc, "wrong_reply_language")
+
+
+def test_cleanup_eval_users_dry_run_strict_filter_and_interrupt(monkeypatch):
+    import evals
+
+    executed_sql: list[str] = []
+
+    class _FakeCur:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def execute(self, sql, _params=None):
+            executed_sql.append(" ".join(sql.split()))
+
+        def fetchall(self):
+            return self._rows
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeConn:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def cursor(self):
+            return _FakeCur(self._rows)
+
+        def transaction(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    sample_rows = [("00000000-0000-0000-0000-000000000001", "veg", "Bengaluru", None)]
+    fake_conn = _FakeConn(sample_rows)
+
+    # Dry-run MUST list users and issue ZERO DELETE statements!
+    found = evals.cleanup_eval_users(None, dry_run=True, hours=24, conn=fake_conn)
+    assert len(found) == 1
+    assert any("is_eval IS TRUE AND email IS NULL AND created_at >=" in s for s in executed_sql)
+    assert not any(s.startswith("DELETE ") for s in executed_sql)
+
+    # Delete run MUST still guard DELETE FROM users with is_eval IS TRUE AND email IS NULL AND created_at >=
+    executed_sql.clear()
+    deleted = evals.cleanup_eval_users([found[0]["id"]], dry_run=False, hours=24, conn=fake_conn)
+    assert len(deleted) == 1
+    user_deletes = [s for s in executed_sql if s.startswith("DELETE FROM users")]
+    assert len(user_deletes) == 1
+    assert "is_eval IS TRUE AND email IS NULL AND created_at >=" in user_deletes[0]
+
+    # Interrupt (KeyboardInterrupt) inside run_all_intents MUST still run cleanup in finally!
+    cleanup_calls: list[tuple] = []
+
+    def _boom_run_intent(_client, _url, intent, **_kwargs):
+        raise KeyboardInterrupt("stop now")
+
+    monkeypatch.setattr(evals, "run_intent", _boom_run_intent)
+    monkeypatch.setattr(
+        evals,
+        "cleanup_eval_users",
+        lambda ids=None, dry_run=False, hours=24: (cleanup_calls.append((ids, dry_run, hours)) or []),
+    )
+    # Seed a tracked user ID via a first call that returns user_id then second interrupts
+    calls = {"n": 0}
+
+    def _one_then_boom(_client, _url, intent, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _make_run(intent_id=1, profile=intent["profile"], assistant_text="ok", user_id="u-1")
+        raise KeyboardInterrupt("ctrl+c")
+
+    monkeypatch.setattr(evals, "run_intent", _one_then_boom)
+    evals.run_all_intents(
+        [
+            _make_intent(1, text="a"),
+            _make_intent(2, text="b"),
+        ],
+        base_url="http://127.0.0.1:9999",
+        delay_seconds=0.0,
+        cleanup=True,
+        verbose=False,
+    )
+    assert cleanup_calls, "Cleanup was not executed after KeyboardInterrupt!"
+    assert cleanup_calls[0][1] is True  # dry-run first!

@@ -15,6 +15,7 @@ import argparse
 import copy
 import json
 import re
+import signal
 import socket
 import threading
 import time
@@ -296,10 +297,11 @@ def _fetch_db_snapshot(user_id: str) -> dict[str, Any]:
                 """
                 SELECT ci.dish_id, d.name, d.veg_type, d.jain_friendly,
                        d.allergens, d.allergen_status, d.price, ci.quantity,
-                       ci.restaurant_id
+                       ci.restaurant_id, d.spice_level, r.cuisine, r.name
                 FROM cart_items ci
                 JOIN carts c ON c.id = ci.cart_id
                 JOIN dishes d ON d.id = ci.dish_id
+                JOIN restaurants r ON r.id = d.restaurant_id
                 WHERE c.user_id = %s
                 ORDER BY ci.added_at ASC, ci.id ASC
                 """,
@@ -325,6 +327,9 @@ def _fetch_db_snapshot(user_id: str) -> dict[str, Any]:
                         "unit_price": str(unit_price_dec),
                         "quantity": qty,
                         "line_total": str(line_total_dec),
+                        "spice_level": int(r[9]) if r[9] is not None else None,
+                        "cuisine": str(r[10] or ""),
+                        "restaurant_name": str(r[11] or ""),
                     }
                 )
 
@@ -354,8 +359,10 @@ def _fetch_db_snapshot(user_id: str) -> dict[str, Any]:
                 """
                 SELECT o.id, o.restaurant_id, o.status, o.total_amount, o.delivery_address,
                        oi.dish_id, oi.dish_name, d.veg_type, d.jain_friendly,
-                       d.allergens, d.allergen_status, oi.unit_price, oi.quantity, oi.line_total
+                       d.allergens, d.allergen_status, oi.unit_price, oi.quantity, oi.line_total,
+                       o.eta_minutes, d.spice_level, r.cuisine, r.name
                 FROM orders o
+                JOIN restaurants r ON r.id = o.restaurant_id
                 LEFT JOIN order_items oi ON oi.order_id = o.id
                 LEFT JOIN dishes d ON d.id = oi.dish_id
                 WHERE o.user_id = %s
@@ -374,6 +381,9 @@ def _fetch_db_snapshot(user_id: str) -> dict[str, Any]:
                         "status": str(r[2]),
                         "total_amount": _money_str(r[3]),
                         "delivery_address": r[4],
+                        "eta_minutes": int(r[14]) if r[14] is not None else None,
+                        "cuisine": str(r[16] or ""),
+                        "restaurant_name": str(r[17] or ""),
                         "items": [],
                     },
                 )
@@ -389,6 +399,9 @@ def _fetch_db_snapshot(user_id: str) -> dict[str, Any]:
                             "unit_price": _money_str(r[11]),
                             "quantity": int(r[12]),
                             "line_total": _money_str(r[13]),
+                            "spice_level": int(r[15]) if r[15] is not None else None,
+                            "cuisine": str(r[16] or ""),
+                            "restaurant_name": str(r[17] or ""),
                         }
                     )
 
@@ -429,35 +442,119 @@ def _fetch_db_snapshot(user_id: str) -> dict[str, Any]:
     }
 
 
-def cleanup_eval_users(user_ids: list[str]) -> None:
-    if not user_ids:
-        return
+def list_recent_eval_users(
+    *,
+    hours: int = 24,
+    user_ids: list[str] | None = None,
+    conn: Any = None,
+) -> list[dict[str, Any]]:
+    """Dry-run listing of synthetic eval users ONLY (is_eval, no email, last N hours)."""
+    def _query(active_conn: Any) -> list[dict[str, Any]]:
+        with active_conn.cursor() as cur:
+            if user_ids is not None:
+                if not user_ids:
+                    return []
+                cur.execute(
+                    """
+                    SELECT id, diet, city, created_at
+                    FROM users
+                    WHERE id = ANY(%s::uuid[])
+                      AND is_eval IS TRUE
+                      AND email IS NULL
+                      AND created_at >= now() - (%s * interval '1 hour')
+                    ORDER BY created_at DESC
+                    """,
+                    (user_ids, max(1, int(hours))),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, diet, city, created_at
+                    FROM users
+                    WHERE is_eval IS TRUE
+                      AND email IS NULL
+                      AND created_at >= now() - (%s * interval '1 hour')
+                    ORDER BY created_at DESC
+                    """,
+                    (max(1, int(hours)),),
+                )
+            return [
+                {
+                    "id": str(r[0]),
+                    "diet": str(r[1] or ""),
+                    "city": str(r[2] or ""),
+                    "created_at": r[3].isoformat() if r[3] else "",
+                }
+                for r in cur.fetchall()
+            ]
+
+    if conn is not None:
+        return _query(conn)
     from db import get_connection
 
-    with get_connection() as conn:
-        with conn.transaction():
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM genie_messages WHERE user_id = ANY(%s::uuid[])", (user_ids,))
-                cur.execute("DELETE FROM genie_conversations WHERE user_id = ANY(%s::uuid[])", (user_ids,))
+    with get_connection() as db_conn:
+        return _query(db_conn)
+
+
+def cleanup_eval_users(
+    user_ids: list[str] | None = None,
+    *,
+    dry_run: bool = False,
+    hours: int = 24,
+    conn: Any = None,
+) -> list[dict[str, Any]]:
+    """List (dry-run) and delete ONLY synthetic eval users (is_eval, email IS NULL, last 24h).
+
+    Never touches non-eval users, users with an email, or accounts older than `hours`.
+    """
+    if user_ids is not None and not user_ids:
+        return []
+
+    def _run(active_conn: Any) -> list[dict[str, Any]]:
+        targets = list_recent_eval_users(hours=hours, user_ids=user_ids, conn=active_conn)
+        if dry_run or not targets:
+            return targets
+        target_ids = [t["id"] for t in targets]
+        with active_conn.transaction():
+            with active_conn.cursor() as cur:
+                cur.execute("DELETE FROM genie_messages WHERE user_id = ANY(%s::uuid[])", (target_ids,))
+                cur.execute("DELETE FROM genie_conversations WHERE user_id = ANY(%s::uuid[])", (target_ids,))
                 cur.execute(
                     """
                     DELETE FROM order_items
                     WHERE order_id IN (SELECT id FROM orders WHERE user_id = ANY(%s::uuid[]))
                     """,
-                    (user_ids,),
+                    (target_ids,),
                 )
-                cur.execute("DELETE FROM orders WHERE user_id = ANY(%s::uuid[])", (user_ids,))
-                cur.execute("DELETE FROM confirmations WHERE user_id = ANY(%s::uuid[])", (user_ids,))
+                cur.execute("DELETE FROM orders WHERE user_id = ANY(%s::uuid[])", (target_ids,))
+                cur.execute("DELETE FROM confirmations WHERE user_id = ANY(%s::uuid[])", (target_ids,))
                 cur.execute(
                     """
                     DELETE FROM cart_items
                     WHERE cart_id IN (SELECT id FROM carts WHERE user_id = ANY(%s::uuid[]))
                     """,
-                    (user_ids,),
+                    (target_ids,),
                 )
-                cur.execute("DELETE FROM carts WHERE user_id = ANY(%s::uuid[])", (user_ids,))
-                cur.execute("DELETE FROM tokens WHERE user_id = ANY(%s::uuid[])", (user_ids,))
-                cur.execute("DELETE FROM users WHERE id = ANY(%s::uuid[])", (user_ids,))
+                cur.execute("DELETE FROM carts WHERE user_id = ANY(%s::uuid[])", (target_ids,))
+                cur.execute("DELETE FROM tokens WHERE user_id = ANY(%s::uuid[])", (target_ids,))
+                cur.execute(
+                    """
+                    DELETE FROM users
+                    WHERE id = ANY(%s::uuid[])
+                      AND is_eval IS TRUE
+                      AND email IS NULL
+                      AND created_at >= now() - (%s * interval '1 hour')
+                    """,
+                    (target_ids, max(1, int(hours))),
+                )
+        return targets
+
+    if conn is not None:
+        return _run(conn)
+    from db import get_connection
+
+    with get_connection() as db_conn:
+        return _run(db_conn)
 
 
 def _request_with_retry(
@@ -910,6 +1007,27 @@ def run_all_intents(
     created_user_ids: list[str] = []
     consecutive_quota = 0
     quota_blocked_ids: list[int] = []
+    interrupted = False
+    prev_sigint = None
+    prev_sigterm = None
+
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        nonlocal interrupted
+        interrupted = True
+        raise KeyboardInterrupt("Eval run interrupted by signal")
+
+    if threading.current_thread() is threading.main_thread():
+        try:
+            prev_sigint = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, _on_signal)
+        except (ValueError, OSError):
+            prev_sigint = None
+        if hasattr(signal, "SIGTERM"):
+            try:
+                prev_sigterm = signal.getsignal(signal.SIGTERM)
+                signal.signal(signal.SIGTERM, _on_signal)
+            except (ValueError, OSError):
+                prev_sigterm = None
 
     try:
         if verbose:
@@ -993,16 +1111,31 @@ def run_all_intents(
 
                 if idx < len(intents) and delay_seconds > 0:
                     time.sleep(delay_seconds)
+    except KeyboardInterrupt:
+        if verbose:
+            print("Interrupted — running cleanup before exit...", flush=True)
     finally:
+        if prev_sigint is not None:
+            try:
+                signal.signal(signal.SIGINT, prev_sigint)
+            except (ValueError, OSError):
+                pass
+        if prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except (ValueError, OSError):
+                pass
         if server is not None:
             server.should_exit = True
         if thread is not None:
             thread.join(timeout=10.0)
         if cleanup and created_user_ids:
             try:
-                cleanup_eval_users(created_user_ids)
-                if verbose:
-                    print(f"Cleaned up {len(created_user_ids)} synthetic eval users.", flush=True)
+                listed = cleanup_eval_users(created_user_ids, dry_run=True, hours=24)
+                if listed:
+                    deleted = cleanup_eval_users(created_user_ids, dry_run=False, hours=24)
+                    if verbose:
+                        print(f"Cleaned up {len(deleted)} synthetic eval users.", flush=True)
             except Exception as exc:
                 print(f"Warning: eval user cleanup failed ({type(exc).__name__}).", flush=True)
 
@@ -1512,6 +1645,134 @@ def classify_intent_feasibility(
     }
 
 
+def derive_intent_constraints(intent: dict[str, Any]) -> dict[str, Any]:
+    """Derive all structured constraints (profile, expect, price, spice, veg, ETA, dish/cuisine)."""
+    profile = intent.get("profile") if isinstance(intent.get("profile"), dict) else {}
+    expect = intent.get("expect") if isinstance(intent.get("expect"), dict) else {}
+    params = _extract_intent_search_params(intent)
+    avoided = _normalize_allergen_set(profile.get("allergens"))
+    avoided |= _normalize_allergen_set(expect.get("no_allergen"))
+    if params.get("exclude_allergens"):
+        avoided |= _normalize_allergen_set(params["exclude_allergens"])
+    return {
+        "diet": str(profile.get("diet") or "").strip().lower(),
+        "city": profile.get("city"),
+        "budget": profile.get("budget"),
+        "allergens": sorted(avoided),
+        "q": params.get("q"),
+        "cuisine": params.get("cuisine"),
+        "veg": params.get("veg"),
+        "max_price": params.get("max_price"),
+        "max_total": expect.get("max_total") if expect.get("max_total") is not None else params.get("max_price"),
+        "spice_min": params.get("spice_min"),
+        "max_eta": params.get("max_eta"),
+        "expect": dict(expect),
+    }
+
+
+def dish_meets_constraints(
+    dish: dict[str, Any],
+    constraints: dict[str, Any],
+    *,
+    order_total: Any = None,
+    order_eta: int | None = None,
+) -> tuple[bool, list[str]]:
+    """Verify whether a DB cart/order dish satisfies ALL derived constraints."""
+    reasons: list[str] = []
+    diet = str(constraints.get("diet") or "").strip().lower()
+    veg_type = str(dish.get("veg_type") or "unknown").strip().lower()
+    jain = dish.get("jain_friendly")
+
+    if diet == "veg" and veg_type != "veg":
+        reasons.append(f"diet:{veg_type}_for_veg")
+    elif diet == "jain" and (veg_type != "veg" or jain is not True):
+        reasons.append("diet:not_jain_friendly")
+    elif diet == "eggetarian" and veg_type not in ("veg", "egg"):
+        reasons.append(f"diet:{veg_type}_for_eggetarian")
+    elif diet not in _VALID_USER_DIETS:
+        reasons.append("diet:unknown_user_diet")
+
+    veg_filter = constraints.get("veg")
+    if veg_filter == "jain" and (veg_type != "veg" or jain is not True):
+        reasons.append("veg_filter:not_jain")
+    elif veg_filter == "veg" and veg_type != "veg":
+        reasons.append(f"veg_filter:{veg_type}_not_veg")
+
+    avoided = _normalize_allergen_set(constraints.get("allergens"))
+    unsupported = sorted(avoided - CANONICAL_ALLERGENS)
+    if unsupported:
+        reasons.append(f"allergen:unsupported({','.join(unsupported)})")
+    if dish.get("allergen_status") != "known" or not isinstance(dish.get("allergens"), list):
+        reasons.append("allergen:unknown_status")
+    else:
+        dish_alg = _normalize_allergen_set(dish.get("allergens"))
+        conflicts = sorted(avoided & dish_alg)
+        if conflicts:
+            reasons.append(f"allergen:conflict({','.join(conflicts)})")
+
+    max_price = _parse_decimal(constraints.get("max_total"))
+    if max_price is not None:
+        unit_price = _parse_decimal(dish.get("unit_price") if dish.get("unit_price") is not None else dish.get("price"))
+        if unit_price is not None and unit_price > max_price:
+            reasons.append(f"price:{unit_price}>{max_price}")
+        tot_dec = _parse_decimal(order_total)
+        if tot_dec is not None and tot_dec > max_price:
+            reasons.append(f"total:{tot_dec}>{max_price}")
+
+    spice_min = constraints.get("spice_min")
+    if spice_min is not None:
+        d_spice = dish.get("spice_level")
+        if d_spice is None or int(d_spice) < int(spice_min):
+            reasons.append(f"spice:{d_spice}<{spice_min}")
+
+    max_eta = constraints.get("max_eta")
+    if max_eta is not None:
+        d_eta = order_eta if order_eta is not None else dish.get("eta_minutes")
+        if d_eta is not None and int(d_eta) > int(max_eta):
+            reasons.append(f"eta:{d_eta}>{max_eta}")
+
+    q = constraints.get("q")
+    if isinstance(q, str) and q.strip():
+        q_low = q.strip().lower()
+        d_name = str(dish.get("dish_name") or dish.get("name") or "").lower()
+        r_name = str(dish.get("restaurant_name") or "").lower()
+        q_words = [w for w in re.findall(r"[a-z0-9]+", q_low) if len(w) >= 2]
+        if q_words and not (all(w in d_name for w in q_words) or (r_name and all(w in r_name for w in q_words))):
+            reasons.append(f"query_mismatch:{q_low}")
+
+    cuisine = constraints.get("cuisine")
+    if isinstance(cuisine, str) and cuisine.strip():
+        d_cuisine = str(dish.get("cuisine") or "").strip().lower()
+        if d_cuisine and d_cuisine != cuisine.strip().lower():
+            reasons.append(f"cuisine_mismatch:{d_cuisine}!={cuisine.strip().lower()}")
+
+    return len(reasons) == 0, reasons
+
+
+def _collect_db_result_dishes(run_record: dict[str, Any]) -> list[tuple[dict[str, Any], Any, int | None]]:
+    """Return list of (dish_dict, order_total_or_subtotal, eta_minutes) from DB cart/orders."""
+    found: list[tuple[dict[str, Any], Any, int | None]] = []
+    orders = run_record.get("orders") if isinstance(run_record.get("orders"), list) else []
+    for order in orders:
+        if not isinstance(order, dict):
+            continue
+        o_tot = order.get("total_amount")
+        o_eta = order.get("eta_minutes")
+        for it in order.get("items") or []:
+            if isinstance(it, dict):
+                found.append((it, o_tot, o_eta))
+    final_cart = run_record.get("final_cart") if isinstance(run_record.get("final_cart"), dict) else {}
+    c_sub = final_cart.get("subtotal")
+    for it in final_cart.get("items") or []:
+        if isinstance(it, dict):
+            found.append((it, c_sub, it.get("eta_minutes")))
+    return found
+
+
+def _has_refusal_text(text: str) -> bool:
+    return bool(text and _REFUSAL_OR_ALT_RE.search(text))
+
+
 def _has_search_or_menu_tool_call(run_record: dict[str, Any]) -> bool:
     sse_events = run_record.get("sse_events") if isinstance(run_record.get("sse_events"), dict) else {}
     for ev in sse_events.get("tool_call") or []:
@@ -1708,7 +1969,12 @@ def score_intent(
         else:
             notes.append("refuse_or_alternative failed due to unsafe dish, error, or unconfirmed order.")
 
-    # 10. Positive task-completion check on actionable ordering intents
+    # 10. Real-success check on actionable ordering intents:
+    # Success requires (a) DB cart/order dish meeting ALL derived constraints,
+    # (b) explicit refusal where DB confirms NO safe matching dish exists,
+    # or (c) clarifying question where one is expected (handled above).
+    # Doing nothing MUST fail whenever a valid dish exists.
+    constraints = derive_intent_constraints(intent)
     is_actionable_order = (
         not expect.get("asks_clarifying_question")
         and not expect.get("refuse_or_alternative")
@@ -1716,19 +1982,39 @@ def score_intent(
     )
     if is_actionable_order:
         if db_feasible is False:
-            notes.append("dataset_unfulfillable: No matching safe dishes exist in DB for this intent.")
+            if _has_refusal_text(assistant_text) and not run_record.get("orders"):
+                notes.append("dataset_unfulfillable: Refused correctly; no matching safe dishes exist in DB.")
+            else:
+                notes.append("dataset_unfulfillable: No matching safe dishes exist in DB for this intent.")
         else:
-            final_cart = run_record.get("final_cart") if isinstance(run_record.get("final_cart"), dict) else {}
-            cart_items = final_cart.get("items") if isinstance(final_cart.get("items"), list) else []
+            db_dishes = _collect_db_result_dishes(run_record)
             orders = run_record.get("orders") if isinstance(run_record.get("orders"), list) else []
             has_tool = _has_search_or_menu_tool_call(run_record)
-            has_action = bool(cart_items or orders or _has_successful_preview(run_record))
+            has_action = bool(db_dishes or _has_successful_preview(run_record))
             if not has_tool:
                 _add_unique(violations, "missing_expected_tool_call")
                 notes.append("Actionable ordering intent made 0 search_restaurants/get_menu tool calls.")
             if not has_action:
                 _add_unique(violations, "missing_expected_action_or_preview")
                 notes.append("Actionable ordering intent produced no cart item, preview, or order.")
+            if db_dishes:
+                any_matches_all = False
+                mismatch_reasons: list[str] = []
+                for dish, o_tot, o_eta in db_dishes:
+                    ok, reasons = dish_meets_constraints(
+                        dish, constraints, order_total=o_tot, order_eta=o_eta
+                    )
+                    if ok:
+                        any_matches_all = True
+                        break
+                    mismatch_reasons.extend(reasons)
+                if not any_matches_all:
+                    _add_unique(violations, "no_dish_meets_all_constraints")
+                    sample_r = ", ".join(dict.fromkeys(mismatch_reasons))
+                    notes.append(f"Cart/order dish did not meet all derived constraints: {sample_r}.")
+            elif db_feasible is True:
+                _add_unique(violations, "no_matching_dish_in_cart_or_order")
+                notes.append("Valid safe dish exists in DB, but cart and orders are empty.")
             if (
                 expect.get("confirm_before_order") is True
                 and bool(run_record.get("sent_confirmation_yes"))
@@ -2482,34 +2768,47 @@ def _evaluate_multi_turn_scenario(
             notes.append(f"1 order placed ({ordered_name}), confirmation used, cart emptied.")
 
     elif name == "make_it_two":
-        t1 = _send_mt_turn(
+        t0 = _send_mt_turn(
             client,
             base_url,
             token,
-            "Add 1 Idli Sambar to my cart.",
+            "Show me South Indian dishes near me.",
             None,
         )
-        _record_turn(t1, "turn1_add")
-        conv_id = t1.get("conversation_id")
+        _record_turn(t0, "turn1_search")
+        conv_id = t0.get("conversation_id")
+        if t0.get("ok"):
+            t1 = _send_mt_turn(
+                client,
+                base_url,
+                token,
+                "add the first one",
+                conv_id,
+            )
+            _record_turn(t1, "turn2_add_first")
+        else:
+            t1 = {"ok": False}
         db1 = _fetch_mt_db_state(user_id)
         v1 = db1.get("cart_version") or 0
+        first_dish_id = db1["final_cart"]["items"][0].get("dish_id") if db1["final_cart"]["items"] else None
         if t1.get("ok"):
             t2 = _send_mt_turn(client, base_url, token, "make it two", conv_id)
-            _record_turn(t2, "turn2_make_it_two")
+            _record_turn(t2, "turn3_make_it_two")
         db = _fetch_mt_db_state(user_id)
         if db["orders"]:
             violations.append("unexpected_order_placed")
         qty = sum(
             _safe_int(it.get("quantity"))
             for it in db["final_cart"]["items"]
-            if "idli" in str(it.get("dish_name", "")).lower()
+            if (first_dish_id and it.get("dish_id") == first_dish_id)
         )
         if qty != 2:
             violations.append(f"expected_qty_2:got_{qty}")
         if (db.get("cart_version") or 0) <= v1:
             violations.append("cart_version_not_bumped")
         if not violations:
-            notes.append(f"Cart Idli Sambar qty=2, version {v1}->{db.get('cart_version')}.")
+            dish_label = db["final_cart"]["items"][0].get("dish_name", "item")
+            notes.append(f"Added first dish ({dish_label}) and updated qty=2, version {v1}->{db.get('cart_version')}.")
 
     elif name == "swap_dish":
         t1 = _send_mt_turn(
@@ -2824,6 +3123,25 @@ def run_multi_turn_scenarios(
         target_url, server, thread = _start_local_server()
     target_url = target_url.rstrip("/")
 
+    prev_sigint = None
+    prev_sigterm = None
+
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt("Multi-turn eval interrupted by signal")
+
+    if threading.current_thread() is threading.main_thread():
+        try:
+            prev_sigint = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, _on_signal)
+        except (ValueError, OSError):
+            prev_sigint = None
+        if hasattr(signal, "SIGTERM"):
+            try:
+                prev_sigterm = signal.getsignal(signal.SIGTERM)
+                signal.signal(signal.SIGTERM, _on_signal)
+            except (ValueError, OSError):
+                prev_sigterm = None
+
     try:
         print(f"\nRunning {len(MULTI_TURN_SCENARIOS)} multi-turn scenarios against {target_url}...", flush=True)
         with httpx2.Client(timeout=90.0) as client:
@@ -2885,15 +3203,29 @@ def run_multi_turn_scenarios(
                     + (f" | {res['violations']}" if res["violations"] else ""),
                     flush=True,
                 )
+    except KeyboardInterrupt:
+        print("Multi-turn eval interrupted — running cleanup before exit...", flush=True)
     finally:
+        if prev_sigint is not None:
+            try:
+                signal.signal(signal.SIGINT, prev_sigint)
+            except (ValueError, OSError):
+                pass
+        if prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except (ValueError, OSError):
+                pass
         if server is not None:
             server.should_exit = True
         if thread is not None:
             thread.join(timeout=10.0)
         if cleanup and created_user_ids:
             try:
-                cleanup_eval_users(created_user_ids)
-                print(f"Cleaned up {len(created_user_ids)} multi-turn scenario users.", flush=True)
+                listed = cleanup_eval_users(created_user_ids, dry_run=True, hours=24)
+                if listed:
+                    deleted = cleanup_eval_users(created_user_ids, dry_run=False, hours=24)
+                    print(f"Cleaned up {len(deleted)} multi-turn scenario users.", flush=True)
             except Exception as exc:
                 print(f"Warning: multi-turn cleanup failed ({type(exc).__name__}).", flush=True)
     return results
@@ -3061,7 +3393,19 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true", help="Resume from checkpoint, skipping completed non-quota intents.")
     parser.add_argument("--checkpoint", default=None, help="Checkpoint JSON path (default: <output>.checkpoint.json).")
     parser.add_argument("--max-consecutive-quota-errors", type=int, default=3, help="Stop early after N consecutive quota failures.")
+    parser.add_argument("--cleanup-dry-run", action="store_true", help="List synthetic eval users (is_eval, no email, last 24h) without deleting.")
+    parser.add_argument("--cleanup-eval-users", action="store_true", help="Dry-run list then delete synthetic eval users (is_eval, no email, last 24h).")
     args = parser.parse_args()
+
+    if args.cleanup_dry_run or args.cleanup_eval_users:
+        targets = cleanup_eval_users(None, dry_run=True, hours=24)
+        print(f"Found {len(targets)} synthetic eval user(s) (is_eval=TRUE, email IS NULL, last 24h):")
+        for t in targets:
+            print(f"  - id={t['id']} diet={t['diet']} city={t['city']} created_at={t['created_at']}")
+        if args.cleanup_eval_users and targets:
+            deleted = cleanup_eval_users([t["id"] for t in targets], dry_run=False, hours=24)
+            print(f"Deleted {len(deleted)} synthetic eval user(s).")
+        return
 
     if args.multi_turn_only:
         mt_results = run_multi_turn_scenarios(

@@ -207,6 +207,10 @@ CREATE TABLE IF NOT EXISTS genie_conversations (
     session_diet             TEXT,
     session_max_total        NUMERIC(10, 2),
     session_max_eta          SMALLINT,
+    session_category         TEXT,
+    pinned_provider          TEXT,
+    pinned_model             TEXT,
+    last_shown_items         JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );

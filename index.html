@@ -565,6 +565,37 @@
       margin-top: 6px;
     }
     .muted-note { color: var(--text-muted); font-size: 0.84rem; margin: 0; }
+    .constraint-chips-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #fafafa;
+    }
+    .constraint-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid #fed7aa;
+    }
+    .constraint-chip-clear {
+      border: none;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      font-size: 0.9rem;
+      line-height: 1;
+      padding: 0 2px;
+    }
+    .constraint-chip-clear:hover { opacity: 0.7; }
 
     /* Order stepper */
     .order-steps {
@@ -768,6 +799,8 @@
             <option value="">New conversation</option>
           </select>
         </div>
+
+        <div id="constraint-chips" class="constraint-chips-bar hidden" aria-label="Active constraints"></div>
 
         <div id="global-error" class="banner banner-error hidden" style="margin:10px 14px 0" role="alert"></div>
 
@@ -1016,6 +1049,8 @@
         state.pendingTotal = null;
         state.cart = null;
         state.latestOrder = null;
+        state.constraintChips = [];
+        renderConstraintChips();
         el("profile-modal").classList.add("hidden");
         el("app-view").classList.add("hidden");
         el("auth-view").classList.remove("hidden");
@@ -1741,6 +1776,47 @@
         return details;
       }
 
+      function renderConstraintChips() {
+        const bar = el("constraint-chips");
+        if (!bar) return;
+        clearNode(bar);
+        const chips = Array.isArray(state.constraintChips) ? state.constraintChips : [];
+        if (chips.length === 0) {
+          bar.classList.add("hidden");
+          return;
+        }
+        bar.classList.remove("hidden");
+        chips.forEach((chip) => {
+          const wrap = makeEl("span", "constraint-chip");
+          wrap.appendChild(makeEl("span", "", chip.label || chip.key));
+          const xBtn = makeEl("button", "constraint-chip-clear", "×");
+          xBtn.type = "button";
+          xBtn.setAttribute("aria-label", "Clear " + (chip.label || chip.key));
+          xBtn.addEventListener("click", () => {
+            clearConstraintChip(chip.key);
+          });
+          wrap.appendChild(xBtn);
+          bar.appendChild(wrap);
+        });
+      }
+
+      async function clearConstraintChip(key) {
+        if (!state.conversationId || !key) return;
+        try {
+          const data = await apiFetch(
+            "/api/genie/conversations/" +
+              encodeURIComponent(state.conversationId) +
+              "/constraints/" +
+              encodeURIComponent(key),
+            { method: "DELETE" }
+          );
+          state.constraintChips = Array.isArray(data.chips) ? data.chips : [];
+          renderConstraintChips();
+        } catch (err) {
+          showBanner("global-error", err.message || "Could not clear constraint.");
+        }
+      }
+
       function renderMessages() {
         const box = el("chat-messages");
         clearNode(box);
@@ -1824,6 +1900,8 @@
           state.pendingConfirmation = Boolean(detail.pending_confirmation);
           state.pendingAckRequired = Boolean(detail.pending_ack_required);
           state.pendingTotal = detail.pending_total || null;
+          state.constraintChips = Array.isArray(detail.chips) ? detail.chips : [];
+          renderConstraintChips();
           const rebuilt = [];
           let pendingTools = [];
           (detail.messages || []).forEach((m) => {
@@ -1870,6 +1948,8 @@
         state.pendingConfirmation = false;
         state.pendingAckRequired = false;
         state.pendingTotal = null;
+        state.constraintChips = [];
+        renderConstraintChips();
         showBanner("global-error", "");
         renderMessages();
         renderConfirmBar();
@@ -2380,6 +2460,9 @@
             }
             if (eventName === "meta") {
               if (data.conversation_id) state.conversationId = data.conversation_id;
+            } else if (eventName === "constraints") {
+              state.constraintChips = Array.isArray(data.chips) ? data.chips : [];
+              renderConstraintChips();
             } else if (eventName === "tool_call") {
               assistantMsg.tools.push({ name: data.name || "tool", args: data.args, result: undefined, isError: false });
               renderMessages();

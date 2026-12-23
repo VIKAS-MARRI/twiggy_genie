@@ -119,6 +119,10 @@ CREATE TABLE IF NOT EXISTS genie_conversations (
     session_diet             TEXT,
     session_max_total        NUMERIC(10, 2),
     session_max_eta          SMALLINT,
+    session_category         TEXT,
+    pinned_provider          TEXT,
+    pinned_model             TEXT,
+    last_shown_items         JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -127,6 +131,10 @@ ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_allergens TEXT[
 ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_diet TEXT;
 ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_max_total NUMERIC(10, 2);
 ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_max_eta SMALLINT;
+ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS session_category TEXT;
+ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS pinned_provider TEXT;
+ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS pinned_model TEXT;
+ALTER TABLE genie_conversations ADD COLUMN IF NOT EXISTS last_shown_items JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS genie_messages (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -476,6 +484,273 @@ def is_hinglish_message(text: str) -> bool:
     return bool(_HINGLISH_WORD_RE.search(text))
 
 
+def is_wrong_script_reply(user_message: str, reply_text: str) -> bool:
+    """Return True when an English prompt received a Hinglish or Devanagari reply."""
+    if not user_message or not reply_text:
+        return False
+    if not is_hinglish_message(user_message) and is_hinglish_message(reply_text):
+        return True
+    if not _DEVANAGARI_RE.search(user_message) and _DEVANAGARI_RE.search(reply_text):
+        return True
+    return False
+
+
+_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("dessert", re.compile(r"\b(?:desserts?|sweets?|mithai|ice\s+cream)\b", re.I)),
+    ("biryani", re.compile(r"\bbiryanis?\b", re.I)),
+    ("south indian", re.compile(r"\bsouth\s+indian\b", re.I)),
+    ("north indian", re.compile(r"\bnorth\s+indian\b", re.I)),
+    ("chinese", re.compile(r"\b(?:indo[-\s]?)?chinese\b", re.I)),
+    ("street food", re.compile(r"\b(?:street\s+food|chaat)\b", re.I)),
+    ("healthy", re.compile(r"\b(?:healthy|salads?)\b", re.I)),
+    ("seafood", re.compile(r"\b(?:seafood|sea\s+food)\b", re.I)),
+    ("dosa", re.compile(r"\bdosas?\b", re.I)),
+    ("idli", re.compile(r"\bidlis?\b", re.I)),
+    ("paneer", re.compile(r"\bpaneer\b", re.I)),
+    ("curry", re.compile(r"\bcurr(?:y|ies)\b", re.I)),
+    ("fried rice", re.compile(r"\bfried\s+rice\b", re.I)),
+)
+_NEW_REQUEST_MARKER_RE = re.compile(
+    r"\b(?:forget|instead|switch\s+to|new\s+order|start\s+over|different\s+order|never\s*mind|actually\s+i\s+want)\b",
+    re.I,
+)
+
+
+def extract_chat_category(user_message: str) -> str | None:
+    """Extract an explicit dish/category stated in chat (never infer unstated categories)."""
+    if not user_message or not isinstance(user_message, str):
+        return None
+    for label, pat in _CATEGORY_PATTERNS:
+        if pat.search(user_message):
+            return label
+    return None
+
+
+def is_unrelated_new_request(user_message: str, current_category: str | None) -> bool:
+    """Return True when the user clearly starts a new request for a different category."""
+    if not current_category or not user_message:
+        return False
+    new_cat = extract_chat_category(user_message)
+    if new_cat and new_cat != current_category and _NEW_REQUEST_MARKER_RE.search(user_message):
+        return True
+    if _NEW_REQUEST_MARKER_RE.search(user_message) and re.search(r"\b(?:forget|start\s+over|new\s+order)\b", user_message, re.I):
+        return True
+    return False
+
+
+_ALLERGEN_CHIP_LABELS: dict[str, str] = {
+    "dairy": "Dairy-free",
+    "peanut": "Peanut-free",
+    "tree_nut": "Tree nut-free",
+    "gluten": "Gluten-free",
+    "egg": "Egg-free",
+    "shellfish": "Shellfish-free",
+    "soy": "Soy-free",
+}
+_DIET_CHIP_LABELS: dict[str, str] = {
+    "veg": "Veg",
+    "jain": "Jain",
+    "eggetarian": "Eggetarian",
+    "nonveg": "Non-veg",
+}
+
+
+def _fmt_rupees_short(val: Decimal) -> str:
+    q = Decimal(str(val)).quantize(Decimal("0.01"))
+    if q == q.to_integral_value():
+        return str(int(q))
+    return str(q)
+
+
+def format_constraint_chips(
+    *,
+    max_total: Decimal | None = None,
+    max_eta: int | None = None,
+    session_allergens: list[str] | None = None,
+    session_diet: str | None = None,
+    category: str | None = None,
+) -> list[dict[str, str]]:
+    """Build compact UI chip descriptors from active user-stated conversation constraints."""
+    chips: list[dict[str, str]] = []
+    if max_total is not None:
+        chips.append({"key": "max_total", "label": f"Up to Rs {_fmt_rupees_short(max_total)}"})
+    if max_eta is not None:
+        chips.append({"key": "max_eta", "label": f"Within {int(max_eta)} min"})
+    for alg in (session_allergens or []):
+        label = _ALLERGEN_CHIP_LABELS.get(alg, f"{alg.replace('_', ' ').title()}-free")
+        chips.append({"key": f"allergen:{alg}", "label": label})
+    if session_diet:
+        d_low = session_diet.strip().lower()
+        chips.append({"key": "diet", "label": _DIET_CHIP_LABELS.get(d_low, d_low.title())})
+    if category:
+        chips.append({"key": "category", "label": category.strip().title()})
+    return chips
+
+
+def build_active_constraints_block(
+    *,
+    max_total: Decimal | None = None,
+    max_eta: int | None = None,
+    session_allergens: list[str] | None = None,
+    session_diet: str | None = None,
+    category: str | None = None,
+) -> str:
+    """Format active user-stated constraints as labelled data for every LLM turn."""
+    items: list[str] = []
+    if max_total is not None:
+        items.append(f"- max_total: Rs {_fmt_rupees_short(max_total)}")
+    if max_eta is not None:
+        items.append(f"- max_eta: {int(max_eta)} min")
+    if session_allergens:
+        items.append(f"- extra_allergens: {', '.join(session_allergens)}")
+    if session_diet:
+        items.append(f"- diet_note: {session_diet}")
+    if category:
+        items.append(f"- category: {category}")
+    header = (
+        "Active conversation constraints (structured user-stated data — apply strictly; "
+        "do NOT infer or invent limits the user did not state):"
+    )
+    if not items:
+        return f"{header}\n- none (only saved profile applies; do not invent budget, ETA, or diet limits)."
+    return header + "\n" + "\n".join(items)
+
+
+def clear_constraint_field(state: dict[str, Any], chip_key: str) -> dict[str, Any]:
+    """Return a copy of conversation constraint state with one chip key cleared."""
+    updated = dict(state)
+    key = chip_key.strip().lower()
+    if key == "max_total":
+        updated["session_max_total"] = None
+    elif key == "max_eta":
+        updated["session_max_eta"] = None
+    elif key == "diet":
+        updated["session_diet"] = None
+    elif key == "category":
+        updated["session_category"] = None
+    elif key.startswith("allergen:"):
+        target = key.split(":", 1)[1].strip()
+        existing = list(updated.get("session_allergens") or [])
+        updated["session_allergens"] = [a for a in existing if str(a).strip().lower() != target]
+    return updated
+
+
+_ORDINAL_MAP: dict[str, int] = {
+    "first": 1, "1st": 1, "one": 1,
+    "second": 2, "2nd": 2, "two": 2,
+    "third": 3, "3rd": 3, "three": 3,
+    "fourth": 4, "4th": 4, "four": 4,
+    "fifth": 5, "5th": 5, "five": 5,
+    "sixth": 6, "6th": 6,
+    "seventh": 7, "7th": 7,
+    "eighth": 8, "8th": 8,
+}
+_ORDINAL_REF_RE = re.compile(
+    r"\b(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|1st|2nd|3rd|4th|5th|6th|7th|8th)\s*(?:one|item|dish|option)?\b",
+    re.I,
+)
+
+
+def extract_shown_items(tool_name: str, result: Any, *, limit: int = 8) -> list[dict[str, Any]]:
+    """Extract compact numbered list of shown dishes from search_restaurants or get_menu."""
+    if not isinstance(result, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    if tool_name == "search_restaurants":
+        for rest in result.get("restaurants") or []:
+            if not isinstance(rest, dict):
+                continue
+            rid = rest.get("id")
+            rname = rest.get("name")
+            for d in rest.get("matching_dishes") or []:
+                if not isinstance(d, dict) or not d.get("id"):
+                    continue
+                out.append(
+                    {
+                        "index": len(out) + 1,
+                        "id": str(d.get("id")),
+                        "name": str(d.get("name") or ""),
+                        "restaurant_id": str(rid or ""),
+                        "restaurant_name": str(rname or ""),
+                        "price": str(d.get("price") or ""),
+                        "veg_type": str(d.get("veg_type") or ""),
+                        "jain_friendly": d.get("jain_friendly"),
+                        "spice_level": d.get("spice_level"),
+                        "allergens": list(d.get("allergens") or []),
+                    }
+                )
+                if len(out) >= limit:
+                    return out
+    elif tool_name == "get_menu":
+        rest = result.get("restaurant") or {}
+        rid = rest.get("id") if isinstance(rest, dict) else ""
+        rname = rest.get("name") if isinstance(rest, dict) else ""
+        for d in result.get("dishes") or []:
+            if not isinstance(d, dict) or not d.get("id"):
+                continue
+            out.append(
+                {
+                    "index": len(out) + 1,
+                    "id": str(d.get("id")),
+                    "name": str(d.get("name") or ""),
+                    "restaurant_id": str(rid or ""),
+                    "restaurant_name": str(rname or ""),
+                    "price": str(d.get("price") or ""),
+                    "veg_type": str(d.get("veg_type") or ""),
+                    "jain_friendly": d.get("jain_friendly"),
+                    "spice_level": d.get("spice_level"),
+                    "allergens": list(d.get("allergens") or []),
+                }
+            )
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def resolve_shown_item_reference(
+    user_message: str,
+    shown_items: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Resolve ordinal ('the second one') or dish-name ('jalebi is fine') against last_shown_items."""
+    if not user_message or not shown_items:
+        return None
+    m = _ORDINAL_REF_RE.search(user_message)
+    if m:
+        idx = _ORDINAL_MAP.get(m.group(1).lower())
+        if idx is not None:
+            for item in shown_items:
+                if item.get("index") == idx:
+                    return item
+            return None
+    low = user_message.lower()
+    best: dict[str, Any] | None = None
+    best_len = 0
+    for item in shown_items:
+        dname = str(item.get("name") or "").strip().lower()
+        if not dname:
+            continue
+        if dname in low and len(dname) > best_len:
+            best = item
+            best_len = len(dname)
+    return best
+
+
+def format_last_shown_items_context(shown_items: list[dict[str, Any]]) -> str:
+    """Render compact numbered last_shown_items block for LLM context."""
+    if not shown_items:
+        return ""
+    lines = [
+        "Last shown items (follow-ups like 'the first one', 'the second one', or dish names refer to these exact items):"
+    ]
+    for it in shown_items[:8]:
+        lines.append(
+            f"  {it.get('index')}. dish_id={it.get('id')} | {it.get('name')} | "
+            f"{it.get('restaurant_name')} ({it.get('restaurant_id')}) | Rs {it.get('price')} | "
+            f"{it.get('veg_type')} | spice={it.get('spice_level')} | allergens={it.get('allergens', [])}"
+        )
+    return "\n".join(lines)
+
+
 def extract_chat_safety_constraints(user_message: str) -> tuple[list[str], str | None]:
     """Deterministically extract allergen exclusions and stricter diet statements from chat text.
 
@@ -801,6 +1076,22 @@ def get_genie_model_chain() -> list[ModelTarget]:
             seen.add(target.key)
             chain.append(target)
     return chain or [parse_model_target(m) for m in DEFAULT_MODEL_CHAIN]
+
+
+def order_chain_for_pinned(
+    chain: list[ModelTarget],
+    pinned_provider: str | None,
+    pinned_model: str | None,
+) -> list[ModelTarget]:
+    """Place the conversation's pinned model first (if present) while preserving fallbacks."""
+    if not pinned_provider or not pinned_model:
+        return list(chain)
+    pin_key = f"{pinned_provider.strip().lower()}:{pinned_model.strip()}"
+    pinned = [t for t in chain if t.key == pin_key]
+    if not pinned:
+        return list(chain)
+    rest = [t for t in chain if t.key != pin_key]
+    return pinned + rest
 
 
 def get_genie_model() -> str:
@@ -1867,15 +2158,23 @@ async def _call_model_chain(
     *,
     deadline: float | None = None,
     on_text_delta: TextDeltaCallback | None = None,
+    preferred_target: ModelTarget | None = None,
+    user_message: str | None = None,
 ) -> LLMResponse:
-    """Execute the configured provider/model fallback chain.
+    """Execute the configured provider/model fallback chain with sticky conversation pinning.
 
     Retries and fallbacks wrap strictly the LLM HTTP call — MCP tool calls and
-    orders are never repeated.
+    orders are never repeated. Logs every model switch (error, timeout, quota, or wrong script).
     """
     turn_deadline = deadline if deadline is not None else (_monotonic_fn() + TURN_TIMEOUT_SECONDS)
-    chain = get_genie_model_chain()
+    base_chain = get_genie_model_chain()
+    chain = (
+        order_chain_for_pinned(base_chain, preferred_target.provider, preferred_target.model)
+        if preferred_target is not None
+        else base_chain
+    )
     skip_reasons: list[str] = []
+    prev_target_key: str | None = preferred_target.key if preferred_target is not None else None
 
     for idx, target in enumerate(chain):
         remaining = turn_deadline - _monotonic_fn()
@@ -1915,7 +2214,29 @@ async def _call_model_chain(
                 deadline=turn_deadline,
                 on_text_delta=on_text_delta,
             )
+            if (
+                user_message
+                and res.text
+                and not res.tool_calls
+                and is_wrong_script_reply(user_message, res.text)
+                and idx < len(chain) - 1
+            ):
+                next_key = chain[idx + 1].key
+                skip_reasons.append(f"{target.key}=wrong_script")
+                logger.warning(
+                    "genie_model_switch from=%s to=%s reason=wrong_script",
+                    target.key,
+                    next_key,
+                )
+                prev_target_key = target.key
+                continue
             if idx > 0:
+                logger.warning(
+                    "genie_model_switch from=%s to=%s reason=%s",
+                    prev_target_key or chain[0].key,
+                    f"{res.provider}:{res.model}",
+                    "; ".join(skip_reasons) or "fallback",
+                )
                 logger.info(
                     "genie_llm_fallback_succeeded primary=%s answered_by=%s provider=%s prior_skips=%s",
                     chain[0].key,
@@ -1927,7 +2248,14 @@ async def _call_model_chain(
         except RuntimeError as exc:
             err_reason = str(exc)
             skip_reasons.append(f"{target.key}={err_reason}")
+            prev_target_key = target.key
             if idx < len(chain) - 1:
+                logger.warning(
+                    "genie_model_switch from=%s to=%s reason=%s",
+                    target.key,
+                    chain[idx + 1].key,
+                    err_reason,
+                )
                 logger.warning(
                     "genie_llm_falling_back failed=%s next=%s reason=%s",
                     target.key,
@@ -1956,6 +2284,7 @@ def _build_system_prompt(
     effective_allergens: list[str] | None = None,
     effective_diet: str | None = None,
     live_context: str = "",
+    active_constraints_block: str = "",
 ) -> str:
     allergens_list = (
         effective_allergens if effective_allergens is not None else list(user.allergens)
@@ -2005,6 +2334,8 @@ def _build_system_prompt(
         "(including allergens stated in chat), clearly explain why no safe option is available or "
         "refuse safely."
     )
+    if active_constraints_block:
+        prompt += f"\n\n{active_constraints_block}"
     if live_context:
         prompt += f"\n\n{live_context}"
     return prompt
@@ -2055,7 +2386,9 @@ def _create_or_load_conversation(
                         SELECT id, pending_confirmation_id, pending_cart_version,
                                pending_total, pending_ack_required, pending_ack_total,
                                session_allergens, session_diet,
-                               session_max_total, session_max_eta
+                               session_max_total, session_max_eta,
+                               session_category, pinned_provider, pinned_model,
+                               last_shown_items
                         FROM genie_conversations
                         WHERE id = %s AND user_id = %s
                         """,
@@ -2078,6 +2411,10 @@ def _create_or_load_conversation(
                         "session_diet": row[7],
                         "session_max_total": row[8],
                         "session_max_eta": row[9],
+                        "session_category": row[10],
+                        "pinned_provider": row[11],
+                        "pinned_model": row[12],
+                        "last_shown_items": list(row[13] or []) if isinstance(row[13], list) else [],
                     }
 
                 cur.execute(
@@ -2099,6 +2436,10 @@ def _create_or_load_conversation(
                     "session_diet": None,
                     "session_max_total": None,
                     "session_max_eta": None,
+                    "session_category": None,
+                    "pinned_provider": None,
+                    "pinned_model": None,
+                    "last_shown_items": [],
                 }
 
 
@@ -2110,6 +2451,7 @@ def _update_session_safety_state(
     session_diet: str | None,
     session_max_total: Decimal | None = None,
     session_max_eta: int | None = None,
+    session_category: str | None = None,
 ) -> None:
     with get_connection() as conn:
         with conn.transaction():
@@ -2121,6 +2463,7 @@ def _update_session_safety_state(
                         session_diet = %s,
                         session_max_total = %s,
                         session_max_eta = %s,
+                        session_category = %s,
                         updated_at = now()
                     WHERE id = %s AND user_id = %s
                     """,
@@ -2129,9 +2472,50 @@ def _update_session_safety_state(
                         session_diet,
                         session_max_total,
                         session_max_eta,
+                        session_category,
                         conversation_id,
                         user_id,
                     ),
+                )
+
+
+def _update_pinned_model(
+    conversation_id: UUID,
+    user_id: UUID,
+    provider: str,
+    model: str,
+) -> None:
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE genie_conversations
+                    SET pinned_provider = %s,
+                        pinned_model = %s,
+                        updated_at = now()
+                    WHERE id = %s AND user_id = %s
+                    """,
+                    (provider, model, conversation_id, user_id),
+                )
+
+
+def _update_last_shown_items(
+    conversation_id: UUID,
+    user_id: UUID,
+    shown_items: list[dict[str, Any]],
+) -> None:
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE genie_conversations
+                    SET last_shown_items = %s::jsonb,
+                        updated_at = now()
+                    WHERE id = %s AND user_id = %s
+                    """,
+                    (json.dumps(shown_items, default=str), conversation_id, user_id),
                 )
 
 
@@ -2488,6 +2872,10 @@ class ConversationDetail(BaseModel):
     pending_confirmation: bool
     pending_ack_required: bool
     pending_total: str | None
+    pinned_provider: str | None = None
+    pinned_model: str | None = None
+    active_constraints: dict[str, Any] = Field(default_factory=dict)
+    chips: list[dict[str, str]] = Field(default_factory=list)
     messages: list[ConversationMessageItem]
 
 
@@ -2541,7 +2929,9 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, pending_confirmation_id, pending_ack_required, pending_total
+                    SELECT id, pending_confirmation_id, pending_ack_required, pending_total,
+                           pinned_provider, pinned_model, session_allergens, session_diet,
+                           session_max_total, session_max_eta, session_category
                     FROM genie_conversations
                     WHERE id = %s AND user_id = %s
                     """,
@@ -2566,11 +2956,33 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 )
                 msg_rows = cur.fetchall()
 
+        c_allergens = list(conv[6] or [])
+        c_diet = conv[7]
+        c_max_total = conv[8]
+        c_max_eta = conv[9]
+        c_category = conv[10]
+        chips = format_constraint_chips(
+            max_total=c_max_total,
+            max_eta=c_max_eta,
+            session_allergens=c_allergens,
+            session_diet=c_diet,
+            category=c_category,
+        )
         return ConversationDetail(
             id=str(conv[0]),
             pending_confirmation=conv[1] is not None,
             pending_ack_required=bool(conv[2]),
             pending_total=str(conv[3]) if conv[3] is not None else None,
+            pinned_provider=conv[4],
+            pinned_model=conv[5],
+            active_constraints={
+                "max_total": str(c_max_total) if c_max_total is not None else None,
+                "max_eta": c_max_eta,
+                "session_allergens": c_allergens,
+                "session_diet": c_diet,
+                "category": c_category,
+            },
+            chips=chips,
             messages=[
                 ConversationMessageItem(
                     id=str(r[0]),
@@ -2588,6 +3000,42 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 for r in msg_rows
             ],
         )
+
+    @router.delete("/conversations/{conversation_id}/constraints/{chip_key}")
+    def clear_conversation_constraint(
+        conversation_id: str,
+        chip_key: str,
+        current_user: UserProfile = Depends(get_current_user_dep),
+    ) -> dict[str, Any]:
+        conv = _create_or_load_conversation(current_user.id, conversation_id)
+        updated = clear_constraint_field(conv, chip_key)
+        _update_session_safety_state(
+            conv["id"],
+            current_user.id,
+            session_allergens=list(updated.get("session_allergens") or []),
+            session_diet=updated.get("session_diet"),
+            session_max_total=updated.get("session_max_total"),
+            session_max_eta=updated.get("session_max_eta"),
+            session_category=updated.get("session_category"),
+        )
+        chips = format_constraint_chips(
+            max_total=updated.get("session_max_total"),
+            max_eta=updated.get("session_max_eta"),
+            session_allergens=list(updated.get("session_allergens") or []),
+            session_diet=updated.get("session_diet"),
+            category=updated.get("session_category"),
+        )
+        return {
+            "conversation_id": str(conv["id"]),
+            "active_constraints": {
+                "max_total": str(updated["session_max_total"]) if updated.get("session_max_total") is not None else None,
+                "max_eta": updated.get("session_max_eta"),
+                "session_allergens": list(updated.get("session_allergens") or []),
+                "session_diet": updated.get("session_diet"),
+                "category": updated.get("session_category"),
+            },
+            "chips": chips,
+        }
 
     @router.post("/chat")
     async def chat_stream(
@@ -2617,14 +3065,25 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
         )
         conv_id: UUID = conv["id"]
 
-        # Extract chat-stated safety constraints & limits deterministically in Python code
+        # Extract chat-stated safety constraints, limits & category deterministically
         # and persist merged tighten-only session state BEFORE calling the LLM.
         extracted_allergens, extracted_diet = extract_chat_safety_constraints(user_message)
         extracted_max_total, extracted_max_eta = extract_chat_limits(user_message)
+        extracted_category = extract_chat_category(user_message)
         prior_session_allergens: list[str] = list(conv.get("session_allergens") or [])
         prior_session_diet: str | None = conv.get("session_diet")
         prior_max_total: Decimal | None = conv.get("session_max_total")
         prior_max_eta: int | None = conv.get("session_max_eta")
+        prior_category: str | None = conv.get("session_category")
+        prior_shown_items: list[dict[str, Any]] = list(conv.get("last_shown_items") or [])
+        pinned_provider: str | None = conv.get("pinned_provider")
+        pinned_model: str | None = conv.get("pinned_model")
+
+        # Only reset budget/category if user starts a clearly unrelated new request.
+        reset_request_scope = is_unrelated_new_request(user_message, prior_category)
+        base_max_total = None if reset_request_scope else prior_max_total
+        base_category = None if reset_request_scope else prior_category
+
         new_session_allergens = merge_effective_allergens(
             prior_session_allergens, extracted_allergens
         )
@@ -2637,13 +3096,15 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
         new_session_diet: str | None = (
             merged_effective_diet if merged_effective_diet != current_user.diet else None
         )
-        new_session_max_total = tighten_max_decimal(prior_max_total, extracted_max_total)
+        new_session_max_total = tighten_max_decimal(base_max_total, extracted_max_total)
         new_session_max_eta = tighten_max_int(prior_max_eta, extracted_max_eta)
+        new_session_category = extracted_category or base_category
         if (
             new_session_allergens != prior_session_allergens
             or new_session_diet != prior_session_diet
             or new_session_max_total != prior_max_total
             or new_session_max_eta != prior_max_eta
+            or new_session_category != prior_category
         ):
             await anyio.to_thread.run_sync(
                 lambda: _update_session_safety_state(
@@ -2653,8 +3114,28 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                     session_diet=new_session_diet,
                     session_max_total=new_session_max_total,
                     session_max_eta=new_session_max_eta,
+                    session_category=new_session_category,
                 )
             )
+        constraint_chips = format_constraint_chips(
+            max_total=new_session_max_total,
+            max_eta=new_session_max_eta,
+            session_allergens=new_session_allergens,
+            session_diet=new_session_diet,
+            category=new_session_category,
+        )
+        active_constraints_block = build_active_constraints_block(
+            max_total=new_session_max_total,
+            max_eta=new_session_max_eta,
+            session_allergens=new_session_allergens,
+            session_diet=new_session_diet,
+            category=new_session_category,
+        )
+        preferred_target: ModelTarget | None = (
+            ModelTarget(provider=pinned_provider, model=pinned_model)
+            if pinned_provider and pinned_model
+            else None
+        )
         effective_allergens = merge_effective_allergens(
             current_user.allergens, new_session_allergens
         )
@@ -2686,8 +3167,22 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 "meta",
                 {
                     "conversation_id": str(conv_id),
-                    "model": configured_target.model,
-                    "provider": configured_target.provider,
+                    "model": (preferred_target.model if preferred_target else configured_target.model),
+                    "provider": (preferred_target.provider if preferred_target else configured_target.provider),
+                },
+            )
+            yield _sse_event(
+                "constraints",
+                {
+                    "conversation_id": str(conv_id),
+                    "active_constraints": {
+                        "max_total": str(new_session_max_total) if new_session_max_total is not None else None,
+                        "max_eta": new_session_max_eta,
+                        "session_allergens": new_session_allergens,
+                        "session_diet": new_session_diet,
+                        "category": new_session_category,
+                    },
+                    "chips": constraint_chips,
                 },
             )
 
@@ -3012,11 +3507,15 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                     new_session_allergens,
                                     new_session_diet,
                                 )
+                                shown_block = format_last_shown_items_context(prior_shown_items)
+                                if shown_block:
+                                    live_context = (f"{live_context}\n\n{shown_block}").strip()
                                 system_prompt = _build_system_prompt(
                                     current_user,
                                     effective_allergens=effective_allergens,
                                     effective_diet=merged_effective_diet,
                                     live_context=live_context,
+                                    active_constraints_block=active_constraints_block,
                                 )
                                 messages = await anyio.to_thread.run_sync(
                                     _load_history_for_llm, conv_id, current_user.id
@@ -3078,6 +3577,8 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                     active_tools,
                                                     deadline=turn_deadline,
                                                     on_text_delta=_push_delta if not latest_preview_prompt else None,
+                                                    preferred_target=preferred_target,
+                                                    user_message=user_message,
                                                 )
                                                 await stream_q.put(("done", res))
                                             except BaseException as exc:
@@ -3105,6 +3606,30 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                     total_tokens += llm_res.total_tokens
                                     model_name = llm_res.model or model_name
                                     provider_name = llm_res.provider or provider_name
+                                    if (
+                                        llm_res.provider
+                                        and llm_res.model
+                                        and llm_res.provider not in ("none", "")
+                                        and llm_res.model not in ("none", "")
+                                        and (llm_res.provider != pinned_provider or llm_res.model != pinned_model)
+                                    ):
+                                        if pinned_provider and pinned_model:
+                                            logger.warning(
+                                                "genie_model_switch conv_id=%s from=%s:%s to=%s:%s reason=conversation_update",
+                                                conv_id,
+                                                pinned_provider,
+                                                pinned_model,
+                                                llm_res.provider,
+                                                llm_res.model,
+                                            )
+                                        pinned_provider = llm_res.provider
+                                        pinned_model = llm_res.model
+                                        preferred_target = ModelTarget(provider=pinned_provider, model=pinned_model)
+                                        await anyio.to_thread.run_sync(
+                                            lambda _p=pinned_provider, _m=pinned_model: _update_pinned_model(
+                                                conv_id, current_user.id, _p, _m
+                                            )
+                                        )
 
                                     messages.append(
                                         TurnMessage(
@@ -3281,6 +3806,15 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                         )
                                         if tool_name in _READ_ONLY_CACHEABLE_TOOLS and not is_err:
                                             read_cache_keys.add(cache_key)
+                                            if tool_name in ("search_restaurants", "get_menu"):
+                                                new_shown = extract_shown_items(tool_name, result_data)
+                                                if new_shown:
+                                                    prior_shown_items = new_shown
+                                                    await anyio.to_thread.run_sync(
+                                                        lambda _si=new_shown: _update_last_shown_items(
+                                                            conv_id, current_user.id, _si
+                                                        )
+                                                    )
                                         elif tool_name == "add_to_cart":
                                             if not is_err:
                                                 added_to_cart_this_turn = True

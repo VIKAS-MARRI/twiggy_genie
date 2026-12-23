@@ -955,7 +955,8 @@
         availableVoices: [],
         selectedVoiceKey: sessionStorage.getItem(VOICE_CHOICE_KEY) || "",
         speechRunId: 0,
-        speaking: false
+        speaking: false,
+        constraintChips: []
       };
 
       const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;

@@ -2204,6 +2204,21 @@ async def _call_model_chain(
             logger.warning("genie_llm_missing_key provider=%s model=%s", target.provider, target.model)
             continue
         try:
+            buffered_chunks: list[str] | None = None
+            target_delta_cb = on_text_delta
+            if (
+                on_text_delta is not None
+                and user_message
+                and not is_hinglish_message(user_message)
+                and idx < len(chain) - 1
+            ):
+                buffered_chunks = []
+
+                async def _buffer_delta(chunk: str, _buf: list[str] = buffered_chunks) -> None:
+                    _buf.append(chunk)
+
+                target_delta_cb = _buffer_delta
+
             res = await _call_single_target(
                 provider,
                 target,
@@ -2212,7 +2227,7 @@ async def _call_model_chain(
                 messages,
                 tools,
                 deadline=turn_deadline,
-                on_text_delta=on_text_delta,
+                on_text_delta=target_delta_cb,
             )
             if (
                 user_message
@@ -2230,6 +2245,9 @@ async def _call_model_chain(
                 )
                 prev_target_key = target.key
                 continue
+            if buffered_chunks and on_text_delta is not None:
+                for chunk in buffered_chunks:
+                    await on_text_delta(chunk)
             if idx > 0:
                 logger.warning(
                     "genie_model_switch from=%s to=%s reason=%s",

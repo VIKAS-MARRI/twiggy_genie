@@ -332,3 +332,55 @@ def test_index_html_renders_constraint_chips_and_handles_sse() -> None:
     assert 'eventName === "constraints"' in html
     assert "/constraints/" in html
     assert "innerHTML" not in html
+
+
+def test_streaming_model_switch_on_wrong_script_never_leaks_wrong_script_deltas(monkeypatch) -> None:
+    monkeypatch.setenv("GENIE_MODEL_CHAIN", "groq:openai/gpt-oss-120b,gemini:gemini-3.5-flash-lite")
+    monkeypatch.setenv("GROQ_API_KEY", "fake-groq-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    genie.reset_model_cooldowns()
+
+    def groq_sse(_req: httpx2.Request) -> httpx2.Response:
+        sse = (
+            'data: {"choices":[{"delta":{"content":"Yeh lo bhai "}}]}\n\n'
+            'data: {"choices":[{"delta":{"content":"aapka dessert!"}}]}\n\n'
+            'data: {"usage":{"prompt_tokens":10,"completion_tokens":8,"total_tokens":18}}\n\n'
+            'data: [DONE]\n\n'
+        )
+        return httpx2.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    def gemini_sse(_req: httpx2.Request) -> httpx2.Response:
+        sse = (
+            'data: {"candidates":[{"content":{"parts":[{"text":"Here is "}]}}]}\n\n'
+            'data: {"candidates":[{"content":{"parts":[{"text":"Jalebi for Rs 90."}]}}],'
+            '"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":6,"totalTokenCount":18}}\n\n'
+        )
+        return httpx2.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    orig_gt, orig_gem = genie._groq_transport, genie._gemini_transport
+    genie._groq_transport = httpx2.MockTransport(groq_sse)
+    genie._gemini_transport = httpx2.MockTransport(gemini_sse)
+    emitted: list[str] = []
+
+    async def _on_delta(chunk: str) -> None:
+        emitted.append(chunk)
+
+    try:
+        res = asyncio.run(
+            genie._call_model_chain(
+                "ACTIVE_CONSTRAINTS: Up to Rs 350, Dairy-free",
+                [genie.TurnMessage(role="user", text="Show me a dairy-free dessert under 350")],
+                [],
+                on_text_delta=_on_delta,
+                user_message="Show me a dairy-free dessert under 350",
+            )
+        )
+        assert res.provider == "gemini"
+        joined = "".join(emitted)
+        assert "bhai" not in joined.lower()
+        assert "aapka" not in joined.lower()
+        assert "Jalebi for Rs 90." in joined
+    finally:
+        genie._groq_transport = orig_gt
+        genie._gemini_transport = orig_gem
+        genie.reset_model_cooldowns()

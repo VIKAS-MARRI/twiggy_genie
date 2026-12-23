@@ -72,9 +72,11 @@ app = FastAPI(title="Twiggy Genie API", version="0.6.0", lifespan=lifespan)
 
 INDEX_HTML_PATH = Path(__file__).resolve().parent / "index.html"
 
-# In-memory per-IP sliding-window rate limiter for POST /api/eval/token.
+# In-memory per-IP sliding-window rate limiters for /api/eval/token and auth routes.
 _eval_rate_lock = threading.Lock()
 _eval_rate_hits: dict[str, deque[float]] = {}
+_auth_rate_lock = threading.Lock()
+_auth_rate_hits: dict[str, deque[float]] = {}
 _EVAL_RATE_WINDOW_SECONDS = 60.0
 
 
@@ -87,27 +89,73 @@ def _get_eval_token_rate_limit() -> int:
     return max(1, limit)
 
 
+def _get_auth_rate_limit() -> int:
+    raw = os.getenv("AUTH_RATE_LIMIT_PER_MIN", "120")
+    try:
+        limit = int(raw)
+    except ValueError:
+        return 120
+    return max(1, limit)
+
+
 def _reset_eval_rate_limiter() -> None:
     with _eval_rate_lock:
         _eval_rate_hits.clear()
 
 
-def _check_eval_token_rate_limit(client_ip: str) -> None:
-    limit = _get_eval_token_rate_limit()
+def _reset_auth_rate_limiter() -> None:
+    with _auth_rate_lock:
+        _auth_rate_hits.clear()
+
+
+def _check_sliding_rate_limit(
+    lock: threading.Lock,
+    hits: dict[str, deque[float]],
+    client_ip: str,
+    limit: int,
+    detail: str,
+) -> None:
     now = time.monotonic()
     cutoff = now - _EVAL_RATE_WINDOW_SECONDS
-    with _eval_rate_lock:
-        bucket = _eval_rate_hits.setdefault(client_ip, deque())
+    with lock:
+        bucket = hits.setdefault(client_ip, deque())
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
         if len(bucket) >= limit:
             retry_after = max(1, math.ceil(_EVAL_RATE_WINDOW_SECONDS - (now - bucket[0])))
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for eval token creation.",
+                detail=detail,
                 headers={"Retry-After": str(retry_after)},
             )
         bucket.append(now)
+
+
+def _extract_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _check_eval_token_rate_limit(client_ip: str) -> None:
+    _check_sliding_rate_limit(
+        _eval_rate_lock,
+        _eval_rate_hits,
+        client_ip,
+        _get_eval_token_rate_limit(),
+        "Rate limit exceeded for eval token creation.",
+    )
+
+
+def _check_auth_rate_limit(client_ip: str) -> None:
+    _check_sliding_rate_limit(
+        _auth_rate_lock,
+        _auth_rate_hits,
+        client_ip,
+        _get_auth_rate_limit(),
+        "Rate limit exceeded for authentication requests.",
+    )
 
 
 @app.get("/", include_in_schema=False)
@@ -339,7 +387,8 @@ class EvalTokenResponse(BaseModel):
     response_model=AuthResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def signup(payload: SignupRequest) -> AuthResponse:
+def signup(payload: SignupRequest, request: Request) -> AuthResponse:
+    _check_auth_rate_limit(_extract_client_ip(request))
     pw_hash = hash_password(payload.password)
     diet = payload.diet if payload.diet is not None else "unknown"
     delivery_lat: Decimal | None = None
@@ -403,7 +452,8 @@ def signup(payload: SignupRequest) -> AuthResponse:
 
 
 @app.post("/api/auth/login", response_model=AuthResponse)
-def login(payload: LoginRequest) -> AuthResponse:
+def login(payload: LoginRequest, request: Request) -> AuthResponse:
+    _check_auth_rate_limit(_extract_client_ip(request))
     with get_connection() as conn:
         with conn.transaction():
             with conn.cursor() as cur:
@@ -544,13 +594,7 @@ def update_profile(
 
 @app.post("/api/eval/token", response_model=EvalTokenResponse)
 def create_eval_token(payload: EvalTokenRequest, request: Request) -> EvalTokenResponse:
-    forwarded = request.headers.get("x-forwarded-for")
-    client_ip = (
-        forwarded.split(",")[0].strip()
-        if forwarded
-        else (request.client.host if request.client else "unknown")
-    )
-    _check_eval_token_rate_limit(client_ip)
+    _check_eval_token_rate_limit(_extract_client_ip(request))
     default_lat, default_lng, default_address = CITY_CENTRES[payload.city]
 
     with get_connection() as conn:

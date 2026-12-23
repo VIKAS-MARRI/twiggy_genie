@@ -555,6 +555,72 @@ def is_clear_no(text: str) -> bool:
     return bool(norm) and norm in _CLEAR_NO_PHRASES
 
 
+_AMBIGUOUS_YES_PHRASES = frozenset(
+    {
+        "ok",
+        "okay",
+        "okk",
+        "k",
+        "kk",
+        "sure",
+        "fine",
+        "ha",
+        "alright",
+        "all right",
+        "y",
+    }
+)
+
+
+def is_ambiguous_yes(text: str) -> bool:
+    """Return True for casual acknowledgments ('ok', 'okay', 'sure', 'fine', 'ha') that must NOT place an order."""
+    if not text or not isinstance(text, str):
+        return False
+    norm = _normalize_reply(text)
+    return bool(norm) and norm in _AMBIGUOUS_YES_PHRASES
+
+
+def ambiguous_yes_prompt(*, hinglish: bool = False) -> str:
+    """Ask the user to explicitly press Yes or type 'yes' without placing the order."""
+    if hinglish:
+        return 'Order confirm karne ke liye please **Yes** button dabayein ya "yes" likhein.'
+    return 'To place this order, please press the Yes button or type "yes".'
+
+
+_EDIT_TURN_RE = re.compile(
+    r"\b(swap|replace|change|remove|delete|drop|make\s+it|double|triple|instead|less\s+spicy|more\s+spicy|milder|spicier|update|add\s+one\s+more|qty|quantity)\b",
+    re.I,
+)
+
+
+def is_edit_turn(text: str) -> bool:
+    """Return True when the message looks like a cart edit/swap follow-up turn."""
+    if not text or not isinstance(text, str):
+        return False
+    return bool(_EDIT_TURN_RE.search(text))
+
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split text into sentence-level chunks preserving exact concatenation."""
+    if not text:
+        return []
+    parts: list[str] = []
+    start = 0
+    for match in _SENTENCE_SPLIT_RE.finditer(text):
+        end = match.end()
+        chunk = text[start:end]
+        if chunk:
+            parts.append(chunk)
+        start = end
+    tail = text[start:]
+    if tail:
+        parts.append(tail)
+    return parts or [text]
+
+
 _VAGUE_REQUEST_EXACT = frozenset(
     {
         "something nice",
@@ -2232,6 +2298,49 @@ def _save_message(
                 )
 
 
+def _extract_context_refs_from_tool(tool_name: str, result: Any) -> list[str]:
+    """Extract compact, cross-turn dish/restaurant references so edits don't re-search."""
+    if not isinstance(result, dict):
+        return []
+    refs: list[str] = []
+    if tool_name in ("add_to_cart", "view_cart", "preview_order"):
+        rid = result.get("restaurant_id")
+        items = result.get("items") or []
+        for it in items[:4]:
+            if isinstance(it, dict) and it.get("dish_id"):
+                refs.append(
+                    f"{it.get('dish_id')} ({it.get('dish_name')}, qty={it.get('quantity')}, "
+                    f"spice={it.get('spice_level')}, rest={rid})"
+                )
+    elif tool_name == "get_menu":
+        rest = result.get("restaurant") or {}
+        if rest.get("id"):
+            refs.append(f"menu:{rest.get('id')} ({rest.get('name')})")
+        for d in (result.get("dishes") or [])[:4]:
+            if isinstance(d, dict) and d.get("id"):
+                refs.append(
+                    f"{d.get('id')} ({d.get('name')}, Rs {d.get('price')}, "
+                    f"spice={d.get('spice_level')}, rest={rest.get('id')})"
+                )
+    elif tool_name == "search_restaurants":
+        for rest in (result.get("restaurants") or [])[:3]:
+            if not isinstance(rest, dict) or not rest.get("id"):
+                continue
+            rid = rest.get("id")
+            rname = rest.get("name")
+            dishes = rest.get("matching_dishes") or []
+            if not dishes:
+                refs.append(f"rest:{rid} ({rname})")
+                continue
+            for d in dishes[:3]:
+                if isinstance(d, dict) and d.get("id"):
+                    refs.append(
+                        f"{d.get('id')} ({d.get('name')}, Rs {d.get('price')}, "
+                        f"spice={d.get('spice_level')}, rest={rid})"
+                    )
+    return refs
+
+
 def _load_history_for_llm(conversation_id: UUID, user_id: UUID) -> list[TurnMessage]:
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -2257,21 +2366,8 @@ def _load_history_for_llm(conversation_id: UUID, user_id: UUID) -> list[TurnMess
         if not isinstance(content, dict):
             continue
         if role == "tool" and not content.get("is_error"):
-            res = content.get("result")
-            tname = content.get("name")
-            if isinstance(res, dict) and tname in ("add_to_cart", "view_cart", "preview_order"):
-                rid = res.get("restaurant_id")
-                items = res.get("items") or []
-                for it in items[:4]:
-                    if isinstance(it, dict) and it.get("dish_id"):
-                        pending_refs.append(
-                            f"{it.get('dish_id')} ({it.get('dish_name')}, qty={it.get('quantity')}, "
-                            f"rest={rid})"
-                        )
-            elif isinstance(res, dict) and tname == "get_menu":
-                rest = res.get("restaurant") or {}
-                if rest.get("id"):
-                    pending_refs.append(f"menu:{rest.get('id')} ({rest.get('name')})")
+            tname = str(content.get("name") or "")
+            pending_refs.extend(_extract_context_refs_from_tool(tname, content.get("result")))
             continue
 
         text = content.get("text")
@@ -2279,7 +2375,7 @@ def _load_history_for_llm(conversation_id: UUID, user_id: UUID) -> list[TurnMess
             continue
         text_str = str(text)
         if role == "assistant" and pending_refs:
-            uniq_refs = list(dict.fromkeys(pending_refs))[:5]
+            uniq_refs = list(dict.fromkeys(pending_refs))[:8]
             text_str = f"{text_str}\n[context refs: {'; '.join(uniq_refs)}]"
             pending_refs.clear()
         messages.append(
@@ -2881,7 +2977,17 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                     yield _sse_event("cart", cart_data)
                                 msg = "Okay, I did not place the order. Let me know if you want to change anything."
                                 assistant_chunks.append(msg)
-                                yield _sse_event("text", {"delta": msg})
+                                for chunk in split_sentences(msg):
+                                    yield _sse_event("text", {"delta": chunk})
+
+                            elif has_pending and is_ambiguous_yes(user_message):
+                                # Keep the pending preview intact and prompt for explicit Yes / "yes".
+                                pending_conf_after = conv["pending_confirmation_id"] is not None
+                                pending_ack_after = bool(conv["pending_ack_required"])
+                                msg = ambiguous_yes_prompt(hinglish=user_is_hinglish)
+                                assistant_chunks.append(msg)
+                                for chunk in split_sentences(msg):
+                                    yield _sse_event("text", {"delta": chunk})
 
                             else:
                                 if has_pending:
@@ -3014,12 +3120,14 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             # Emit the authoritative code-formatted preview once
                                             # (exact DB totals, ETA, address, warnings; zero duplication).
                                             assistant_chunks.append(latest_preview_prompt)
-                                            yield _sse_event("text", {"delta": latest_preview_prompt})
+                                            for chunk in split_sentences(latest_preview_prompt):
+                                                yield _sse_event("text", {"delta": chunk})
                                         elif not streamed_any_text:
                                             joined = llm_res.text.strip()
                                             if joined:
                                                 assistant_chunks.append(joined)
-                                                yield _sse_event("text", {"delta": joined})
+                                                for chunk in split_sentences(joined):
+                                                    yield _sse_event("text", {"delta": chunk})
                                         break
 
                                     tool_results: list[ToolResult] = []
@@ -3279,11 +3387,17 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                 if not latest_err and isinstance(latest_cart, dict):
                                     yield _sse_event("cart", latest_cart)
 
-                                # GUARANTEE non-empty reply every turn.
-                                # If the turn added an item to the cart with no preview yet
-                                # (e.g. hit the 3-tool cap after add_to_cart), call preview_order
-                                # in code (NEVER place_order) so the user gets an exact preview.
-                                if not "".join(assistant_chunks).strip():
+                                # Auto-preview if an item was added on an edit turn (or if reply is empty
+                                # after add_to_cart without a preview) — NEVER calls place_order.
+                                edit_turn_needs_preview = (
+                                    is_edit_turn(user_message)
+                                    and added_to_cart_this_turn
+                                    and not latest_preview_prompt
+                                    and not latest_err
+                                    and isinstance(latest_cart, dict)
+                                    and bool(latest_cart.get("items"))
+                                )
+                                if not "".join(assistant_chunks).strip() or edit_turn_needs_preview:
                                     fallback_text: str | None = None
                                     if (
                                         added_to_cart_this_turn
@@ -3376,7 +3490,8 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                                 "Please try again or narrow what you'd like to order."
                                             )
                                     assistant_chunks.append(fallback_text)
-                                    yield _sse_event("text", {"delta": fallback_text})
+                                    for chunk in split_sentences(fallback_text):
+                                        yield _sse_event("text", {"delta": chunk})
 
             except BaseException as exc:
                 inner: BaseException = exc

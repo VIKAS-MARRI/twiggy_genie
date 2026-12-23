@@ -15,6 +15,7 @@ Security invariants:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
@@ -135,6 +136,9 @@ mcp_server = MCPServer(
 # Optional parameters where a client (e.g. Groq) sending explicit JSON null
 # should be stripped so the parameter falls back to its default. Required
 # parameters (dish_id, restaurant_id, confirmation_id, order_id) are NEVER stripped.
+ELICITATION_TIMEOUT_SECONDS = 30.0
+
+
 class _HighValueOrderConfirm(BaseModel):
     confirm: bool = Field(
         description="Set to true ONLY if the human explicitly confirms placing this order at the exact total shown."
@@ -381,11 +385,13 @@ async def view_cart(
     description=(
         "Preview the authenticated user's cart with exact total, ETA, delivery address, "
         "and a 10-minute confirmation_id. Re-checks diet, allergens (including persisted "
-        "cart exclusions), optional max_total / max_eta limits, and IST open hours. "
-        "If the total exceeds Rs 2,000 or the user's default budget: when the MCP client "
-        "supports elicitation, the server asks the human directly (declining blocks the order); "
-        "otherwise the first call returns confirmation_id=null and human-oriented warnings, and "
-        "`acknowledge_total` may only be passed after explicit human confirmation in a subsequent turn."
+        "cart exclusions), optional max_total / max_eta limits, and open status (is_open; "
+        "plus IST open_hours when ENFORCE_OPEN_HOURS=true). If the total exceeds Rs 2,000 "
+        "or the user's default budget: when the MCP client supports elicitation, the server "
+        "asks the human directly (declining or timing out blocks the order); otherwise the "
+        "first call returns confirmation_id=null and warnings explaining that the user's "
+        "explicit approval of the exact total is needed before calling preview_order with "
+        "acknowledge_total set to that exact total."
     ),
 )
 async def preview_order(
@@ -420,7 +426,17 @@ async def preview_order(
             f"(ETA ~{preview_res.eta_minutes} min) to {preview_res.delivery_address}. "
             f"{warn_text} Confirm placing this order?"
         )
-        elicit_res = await ctx.elicit(elicit_msg, _HighValueOrderConfirm)
+        try:
+            elicit_res = await asyncio.wait_for(
+                ctx.elicit(elicit_msg, _HighValueOrderConfirm),
+                timeout=ELICITATION_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            raise ToolError(
+                f"[acknowledgement_timeout] Confirmation timed out after "
+                f"{ELICITATION_TIMEOUT_SECONDS:.0f}s for Rs {preview_res.total_amount}. "
+                "Order was not placed."
+            ) from None
         confirmed = (
             getattr(elicit_res, "action", None) == "accept"
             and getattr(elicit_res, "data", None) is not None

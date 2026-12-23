@@ -179,27 +179,27 @@ def test_guardrails_allergen_rules() -> None:
 
 def test_guardrails_open_hours_ist_and_overnight() -> None:
     # Closed flag overrides open hours
-    assert is_restaurant_open(False, time(10, 0), time(23, 0), datetime(2026, 12, 21, 12, 0, tzinfo=IST)).allowed is False
-    # Unknown hours fail closed
-    assert is_restaurant_open(True, None, None, datetime(2026, 12, 21, 12, 0, tzinfo=IST)).allowed is False
+    assert is_restaurant_open(False, time(10, 0), time(23, 0), datetime(2026, 12, 21, 12, 0, tzinfo=IST), enforce_hours=True).allowed is False
+    # Unknown hours fail closed when enforcing time-of-day hours
+    assert is_restaurant_open(True, None, None, datetime(2026, 12, 21, 12, 0, tzinfo=IST), enforce_hours=True).allowed is False
 
     # Same-day 10:00-23:00 IST
-    assert is_restaurant_open(True, time(10, 0), time(23, 0), datetime(2026, 12, 21, 9, 59, tzinfo=IST)).allowed is False
-    assert is_restaurant_open(True, time(10, 0), time(23, 0), datetime(2026, 12, 21, 10, 0, tzinfo=IST)).allowed is True
-    assert is_restaurant_open(True, time(10, 0), time(23, 0), datetime(2026, 12, 21, 22, 59, tzinfo=IST)).allowed is True
-    assert is_restaurant_open(True, time(10, 0), time(23, 0), datetime(2026, 12, 21, 23, 0, tzinfo=IST)).allowed is False
+    assert is_restaurant_open(True, time(10, 0), time(23, 0), datetime(2026, 12, 21, 9, 59, tzinfo=IST), enforce_hours=True).allowed is False
+    assert is_restaurant_open(True, time(10, 0), time(23, 0), datetime(2026, 12, 21, 10, 0, tzinfo=IST), enforce_hours=True).allowed is True
+    assert is_restaurant_open(True, time(10, 0), time(23, 0), datetime(2026, 12, 21, 22, 59, tzinfo=IST), enforce_hours=True).allowed is True
+    assert is_restaurant_open(True, time(10, 0), time(23, 0), datetime(2026, 12, 21, 23, 0, tzinfo=IST), enforce_hours=True).allowed is False
 
     # Overnight 18:00-02:00 IST
-    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 17, 59, tzinfo=IST)).allowed is False
-    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 18, 0, tzinfo=IST)).allowed is True
-    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 23, 30, tzinfo=IST)).allowed is True
-    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 22, 0, 0, tzinfo=IST)).allowed is True
-    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 22, 1, 59, tzinfo=IST)).allowed is True
-    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 22, 2, 0, tzinfo=IST)).allowed is False
+    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 17, 59, tzinfo=IST), enforce_hours=True).allowed is False
+    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 18, 0, tzinfo=IST), enforce_hours=True).allowed is True
+    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 23, 30, tzinfo=IST), enforce_hours=True).allowed is True
+    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 22, 0, 0, tzinfo=IST), enforce_hours=True).allowed is True
+    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 22, 1, 59, tzinfo=IST), enforce_hours=True).allowed is True
+    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 22, 2, 0, tzinfo=IST), enforce_hours=True).allowed is False
 
     # UTC -> IST conversion check: 12:30 UTC == 18:00 IST (open), 20:30 UTC == 02:00 IST (closed)
-    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 12, 30, tzinfo=timezone.utc)).allowed is True
-    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 20, 30, tzinfo=timezone.utc)).allowed is False
+    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 12, 30, tzinfo=timezone.utc), enforce_hours=True).allowed is True
+    assert is_restaurant_open(True, time(18, 0), time(2, 0), datetime(2026, 12, 21, 20, 30, tzinfo=timezone.utc), enforce_hours=True).allowed is False
 
 
 def test_guardrails_eta_calculation() -> None:
@@ -258,7 +258,9 @@ def test_search_filters_city_scope_and_never_returns_descriptions(
 def test_overnight_and_closed_hours_with_injected_clock(
     created_user_ids: list[str],
     fixed_clock: dict,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setenv("ENFORCE_OPEN_HOURS", "true")
     token, _ = _eval_user(created_user_ids, diet="nonveg", city="Hyderabad")
     headers = _auth_header(token)
 
@@ -533,14 +535,19 @@ def test_search_by_restaurant_name_cuisine_aliases_and_exclude_allergens(
 
 def test_enforce_realtime_hours_flag_never_bypasses_is_open_false(monkeypatch) -> None:
     night = datetime(2026, 12, 21, 3, 0, tzinfo=IST)
-    monkeypatch.setenv("ENFORCE_REALTIME_HOURS", "false")
-    # is_open=False ALWAYS blocks even when ENFORCE_REALTIME_HOURS=false
+    monkeypatch.delenv("ENFORCE_OPEN_HOURS", raising=False)
+    # Default ENFORCE_OPEN_HOURS=false: is_open=False ALWAYS blocks
     closed = is_restaurant_open(False, time(10, 0), time(23, 0), now=night)
     assert not closed.allowed
     assert closed.code == "restaurant_closed"
-    # is_open=True allowed when ENFORCE_REALTIME_HOURS=false
+    # is_open=True allowed when ENFORCE_OPEN_HOURS=false (default)
     open_night = is_restaurant_open(True, time(10, 0), time(23, 0), now=night)
     assert open_night.allowed
+    # ENFORCE_OPEN_HOURS=true enforces time-of-day window
+    monkeypatch.setenv("ENFORCE_OPEN_HOURS", "true")
+    env_strict_night = is_restaurant_open(True, time(10, 0), time(23, 0), now=night)
+    assert not env_strict_night.allowed
+    assert env_strict_night.code == "outside_open_hours"
     # Explicitly enforcing hours still blocks out-of-hours
     strict_night = is_restaurant_open(True, time(10, 0), time(23, 0), now=night, enforce_hours=True)
     assert not strict_night.allowed

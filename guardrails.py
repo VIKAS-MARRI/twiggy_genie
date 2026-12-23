@@ -49,12 +49,14 @@ _DIET_ALIASES: dict[str, str] = {
 
 
 def should_enforce_realtime_hours() -> bool:
-    """Read ENFORCE_REALTIME_HOURS env flag (default true).
+    """Read ENFORCE_OPEN_HOURS env flag (default false).
 
-    Note: restaurants.is_open=False ALWAYS blocks ordering regardless of this flag.
+    The dataset's restaurants.is_open flag is the authority. Time-of-day IST
+    open_hours windows are enforced only when ENFORCE_OPEN_HOURS=true.
+    restaurants.is_open=False ALWAYS blocks ordering regardless of this flag.
     """
-    raw = os.getenv("ENFORCE_REALTIME_HOURS", "true")
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
+    raw = os.getenv("ENFORCE_OPEN_HOURS", "false")
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)

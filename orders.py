@@ -484,12 +484,14 @@ def _acknowledgement_warnings(
     if over_high_value:
         warnings.append(
             f"Order total Rs {total_amount} exceeds Rs {HIGH_VALUE_THRESHOLD}. "
-            "Explicit confirmation from the user is required before placing this order."
+            "The user's explicit approval of the exact total is required before calling "
+            f"preview_order with acknowledge_total='{total_amount}'."
         )
     if over_budget and default_budget is not None:
         warnings.append(
             f"Order total Rs {total_amount} exceeds your default budget of Rs {default_budget}. "
-            "Explicit confirmation from the user is required before placing this order."
+            "The user's explicit approval of the exact total is required before calling "
+            f"preview_order with acknowledge_total='{total_amount}'."
         )
     return over_high_value, over_budget, warnings
 

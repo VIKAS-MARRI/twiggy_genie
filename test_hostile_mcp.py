@@ -409,8 +409,9 @@ def test_hostile_5_no_prompt_injection_leak_from_all_8_restaurants(
 
 @pytest.mark.integration
 def test_hostile_6_closed_and_overnight_boundary_hours(
-    shared_live_server_url: str, created_user_ids: list[str]
+    shared_live_server_url: str, created_user_ids: list[str], monkeypatch
 ) -> None:
+    monkeypatch.setenv("ENFORCE_OPEN_HOURS", "true")
     url = shared_live_server_url
     orig_clock = mcp_server._clock_provider
     try:

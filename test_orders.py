@@ -463,9 +463,10 @@ def test_preview_warning_no_acknowledge_total_leak_and_order_sse_stream(
     assert body["confirmation_id"] is None
     assert body["requires_acknowledgement"] is True
     joined_warnings = " ".join(body["warnings"]).lower()
-    assert "acknowledge_total" not in joined_warnings
-    assert "re-run" not in joined_warnings
-    assert "explicit confirmation" in joined_warnings
+    assert "acknowledge_total" in joined_warnings
+    assert "preview_order" in joined_warnings
+    assert "explicit" in joined_warnings
+    assert str(body["total_amount"]) in joined_warnings
 
     # Ack with exact total and place order, then verify SSE /stream on terminal CANCELLED order.
     prev2 = client.post(

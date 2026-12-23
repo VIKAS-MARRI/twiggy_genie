@@ -488,6 +488,22 @@ def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _restaurant_matches_query(
+    restaurant_name: str,
+    restaurant_cuisine: str,
+    query: str | None,
+) -> bool:
+    """Return True if all query tokens match full or partial restaurant name/cuisine."""
+    if not query or not query.strip():
+        return False
+    q_tokens = _tokenize_search_query(query.strip())
+    if not q_tokens:
+        return False
+    haystack_text = f"{restaurant_name} {restaurant_cuisine}".lower()
+    haystack_tokens = set(_tokenize_search_query(haystack_text))
+    return all(tok in haystack_tokens or tok in haystack_text for tok in q_tokens)
+
+
 def _guardrail_error(http_status: int, code: str | None, message: str | None) -> HTTPException:
     return HTTPException(
         status_code=http_status,
@@ -810,9 +826,7 @@ def search_restaurants_for_user(
             if q_tokens:
                 for row in eligible_rests:
                     r_id, r_name, _r_city, r_cuisine = row[0], row[1], row[2], row[3]
-                    haystack_tokens = set(_tokenize_search_query(f"{r_name} {r_cuisine}"))
-                    haystack_text = f"{r_name} {r_cuisine}".lower()
-                    if all(tok in haystack_tokens or tok in haystack_text for tok in q_tokens):
+                    if _restaurant_matches_query(r_name, r_cuisine, search_term):
                         rest_matches_q.add(r_id)
 
             dish_filters = ["restaurant_id = ANY(%s)", "is_available IS TRUE"]

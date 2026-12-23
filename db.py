@@ -9,8 +9,10 @@ connection strings cannot leak into tracebacks.
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,7 +21,47 @@ import psycopg
 from dotenv import load_dotenv
 from psycopg_pool import ConnectionPool, PoolTimeout
 
+logger = logging.getLogger("twiggy.db")
+
 ENV_PATH = Path(__file__).resolve().parent / ".env"
+
+_TRANSIENT_ERROR_MARKERS = (
+    "getaddrinfo",
+    "failed to resolve host",
+    "temporary failure in name resolution",
+    "name or service not known",
+    "could not connect",
+    "connection refused",
+    "connection reset",
+    "connection timed out",
+    "couldn't get a connection",
+    "server closed the connection",
+    "network is unreachable",
+    "eof detected",
+)
+
+
+def _get_connect_retries() -> int:
+    raw = os.getenv("DB_CONNECT_RETRIES", "3")
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 3
+
+
+def _get_connect_backoff_base() -> float:
+    raw = os.getenv("DB_CONNECT_BACKOFF_BASE", "0.25")
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 0.25
+
+
+def _is_transient_db_error(exc: BaseException) -> bool:
+    if isinstance(exc, PoolTimeout):
+        return True
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _TRANSIENT_ERROR_MARKERS)
 
 _pool_lock = threading.Lock()
 _pool: ConnectionPool | None = None
@@ -72,14 +114,35 @@ atexit.register(close_pool)
 
 @contextmanager
 def get_connection() -> Iterator[psycopg.Connection]:
-    """Borrow a pooled psycopg 3 connection safe for PgBouncer transaction pooling."""
-    pool = get_pool()
-    try:
-        conn_ctx = pool.connection()
-        conn = conn_ctx.__enter__()
-    except (psycopg.OperationalError, PoolTimeout) as exc:
-        raise psycopg.OperationalError(str(exc)) from None
+    """Borrow a pooled psycopg 3 connection safe for PgBouncer transaction pooling.
 
+    Retries transient DNS / connection / pool-timeout errors with exponential backoff.
+    """
+    max_retries = _get_connect_retries()
+    backoff_base = _get_connect_backoff_base()
+    conn_ctx = None
+    conn = None
+    for attempt in range(max_retries + 1):
+        pool = get_pool()
+        try:
+            conn_ctx = pool.connection()
+            conn = conn_ctx.__enter__()
+            break
+        except (psycopg.OperationalError, PoolTimeout) as exc:
+            if attempt < max_retries and _is_transient_db_error(exc):
+                delay = min(backoff_base * (2 ** attempt), 5.0)
+                logger.warning(
+                    "db_connect_retry attempt=%d/%d delay_s=%.2f reason=%s",
+                    attempt + 1,
+                    max_retries,
+                    delay,
+                    str(exc)[:120],
+                )
+                time.sleep(delay)
+                continue
+            raise psycopg.OperationalError(str(exc)) from None
+
+    assert conn_ctx is not None
     try:
         yield conn
     except BaseException as exc:

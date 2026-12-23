@@ -66,7 +66,10 @@ Configure locally in `.env` (never commit `.env`) or in your Render service envi
 | `PORT` | No | Server port (default: `8000`) |
 | `TOKEN_TTL_HOURS` | No | Bearer token lifetime in hours (default: `24`) |
 | `EVAL_TOKEN_RATE_LIMIT_PER_MIN` | No | Per-IP sliding-window rate limit for `POST /api/eval/token` (default: `120`; returns `429` with `Retry-After`) |
-| `ENFORCE_REALTIME_HOURS` | No | Enforce IST `open_hours` windows (default: `true`). Setting `false` treats `open_hours` as metadata for off-hours tests while **`restaurants.is_open=false` still always blocks ordering 100% of the time** |
+| `AUTH_RATE_LIMIT_PER_MIN` | No | Per-IP sliding-window rate limit for `POST /api/auth/signup` and `POST /api/auth/login` (default: `120`; returns `429` with `Retry-After`) |
+| `ENFORCE_OPEN_HOURS` | No | Enforce IST `open_hours` time-of-day windows (default: **`false`**). The dataset's `restaurants.is_open` flag is the authority; **`is_open=false` always blocks ordering 100% of the time** |
+| `DB_CONNECT_RETRIES` | No | Transient DNS / connection retry count for `db.get_connection()` (default: `3`) |
+| `DB_CONNECT_BACKOFF_BASE` | No | Initial exponential backoff in seconds for transient DB connection retries (default: `0.25`) |
 | `ORDER_SPEEDUP` | No | Order-status simulator speed multiplier (default: `1.0`) |
 | `ORDER_STREAM_POLL_SECONDS` | No | Poll interval inside `GET /api/orders/{order_id}/stream` SSE endpoint (default: `5.0`) |
 | `ORDER_STREAM_MAX_SECONDS` | No | Max lifetime per SSE order-tracking stream before graceful reconnect fallback (default: `180`) |
@@ -121,7 +124,7 @@ Every call to `POST /api/eval/token` creates a fresh user with a documented city
 - `search_restaurants`, `get_menu`, and `add_to_cart` accept optional `exclude_allergens: list[str] | None` to exclude extra allergens beyond the user's saved profile (unsupported allergens like `fish` or `sesame` are preserved and fail closed). `MatchingDishSummary` returns `allergens` and `allergen_status`.
 - `search_restaurants` matches `q` across restaurant name, cuisine, and dish names (preferring dish-name matches when any dish matches `q`, and returning safe dishes for pure restaurant-name/cuisine queries like `"Spice House 7"` or `"dessert"`), and normalizes cuisine aliases (`"dessert"` → `"Desserts"`, `"indo-chinese"` → `"Chinese"`).
 - `add_to_cart` sets exact quantity (`quantity=2` for "make it two"); `quantity=0` removes the item.
-- `place_order` requires a valid, unexpired (10-minute), single-use `confirmation_id` from `preview_order`. Totals above ₹2,000 or above `default_budget` return human-oriented warnings (without exposing internal `acknowledge_total` instructions); `acknowledge_total` is documented solely in the `preview_order` MCP tool description for use only after explicit human confirmation in a subsequent turn.
+- `place_order` requires a valid, unexpired (10-minute), single-use `confirmation_id` from `preview_order`. Totals above ₹2,000 or above `default_budget`: when the MCP client supports form elicitation, the server asks the human directly (declining or timing out blocks the order); otherwise the first call returns `confirmation_id=null` and warnings stating the user's explicit approval of the exact total is needed before calling `preview_order` with `acknowledge_total`.
 - No tool accepts a `user_id`; restaurant descriptions are never returned. Optional `null` arguments (including `exclude_allergens: null`) are stripped cleanly; `bool`-as-`int` quantities and limits are rejected.
 
 ### MCP Inspector

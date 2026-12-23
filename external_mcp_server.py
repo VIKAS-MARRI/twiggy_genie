@@ -48,7 +48,7 @@ from mcp_auth import (
     get_public_base_url,
     record_agent_audit,
 )
-from orders import cancel_order_for_user, track_order_for_user
+from orders import cancel_order_for_user, get_order_speedup, track_order_for_user
 
 _agent_principal_var: ContextVar[AgentPrincipal | None] = ContextVar(
     "twiggy_external_mcp_principal", default=None
@@ -360,7 +360,9 @@ def ext_list_scheduled_orders(status: str | None = None) -> dict[str, Any]:
 )
 def ext_get_order_status(order_id: str) -> dict[str, Any]:
     def _impl(_p: AgentPrincipal, u: UserProfile) -> dict[str, Any]:
-        return _to_json_dict(track_order_for_user(u, order_id, now=get_now()))
+        return _to_json_dict(
+            track_order_for_user(u, order_id, now=get_now(), speedup=get_order_speedup())
+        )
 
     return _exec_audited("get_order_status", {"order_id": order_id}, _impl)
 
@@ -835,7 +837,9 @@ def ext_place_order(
 )
 def ext_cancel_order(order_id: str, reason: str | None = None) -> dict[str, Any]:
     def _impl(_p: AgentPrincipal, u: UserProfile) -> dict[str, Any]:
-        res = _to_json_dict(cancel_order_for_user(u, order_id, now=get_now()))
+        res = _to_json_dict(
+            cancel_order_for_user(u, order_id, now=get_now(), speedup=get_order_speedup())
+        )
         res["order_id"] = res.get("id")
         if reason:
             res["reason"] = reason

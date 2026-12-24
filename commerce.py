@@ -435,16 +435,38 @@ def _user_coords(user: UserProfile) -> tuple[Decimal, Decimal] | None:
     return None
 
 
-def _parse_optional_decimal(raw: str | None, name: str) -> Decimal | None:
+def _parse_optional_decimal(raw: int | float | str | Decimal | None, name: str) -> Decimal | None:
     if raw is None:
         return None
-    try:
-        dec = Decimal(raw)
-    except InvalidOperation as exc:
+    if isinstance(raw, bool):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid decimal for {name}",
-        ) from exc
+        )
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        try:
+            dec = Decimal(cleaned)
+        except InvalidOperation as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Invalid decimal for {name}",
+            ) from exc
+    elif isinstance(raw, (int, float, Decimal)):
+        try:
+            dec = Decimal(str(raw))
+        except InvalidOperation as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Invalid decimal for {name}",
+            ) from exc
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Invalid decimal for {name}",
+        )
     if not dec.is_finite():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -673,8 +695,8 @@ def search_restaurants_for_user(
     q: str | None = None,
     cuisine: str | None = None,
     veg: str | None = None,
-    max_price: str | None = None,
-    min_rating: str | None = None,
+    max_price: int | float | str | None = None,
+    min_rating: int | float | str | None = None,
     spice_min: int | None = None,
     spice_max: int | None = None,
     max_eta: int | None = None,
@@ -1024,7 +1046,7 @@ def get_menu_for_user(
     now: datetime,
     q: str | None = None,
     veg: str | None = None,
-    max_price: str | None = None,
+    max_price: int | float | str | None = None,
     spice_min: int | None = None,
     spice_max: int | None = None,
     max_eta: int | None = None,

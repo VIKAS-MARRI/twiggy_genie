@@ -2921,6 +2921,7 @@ def _evaluate_multi_turn_scenario(
         v1 = db1.get("cart_version") or 0
         first_items = db1["final_cart"]["items"]
         first_dish_id = first_items[0].get("dish_id") if first_items else None
+        first_spice = first_items[0].get("spice_level") if first_items else None
         first_rest_id = db1["final_cart"].get("restaurant_id")
         if not first_dish_id:
             violations.append("turn1_missing_paneer_dish")
@@ -2945,9 +2946,52 @@ def _evaluate_multi_turn_scenario(
             violations.append("restaurant_changed_on_swap")
         if (db.get("cart_version") or 0) <= v1:
             violations.append("cart_version_not_bumped")
+        if cart_items:
+            new_item = cart_items[0]
+            new_spice = new_item.get("spice_level")
+            if first_spice is not None and new_spice is not None:
+                if int(new_spice) >= int(first_spice):
+                    violations.append(
+                        f"swap_not_less_spicy:{first_spice}->{new_spice}"
+                    )
+            else:
+                violations.append("swap_spice_level_missing")
+            # Verify swapped dish satisfies user diet and allergens via Postgres.
+            from db import get_connection as _mt_get_conn
+
+            with _mt_get_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT d.veg_type, d.jain_friendly, d.allergens, d.allergen_status,
+                               u.diet, u.allergens
+                        FROM dishes d
+                        JOIN users u ON u.id = %s::uuid
+                        WHERE d.id = %s
+                        """,
+                        (str(user_id), str(new_item.get("dish_id"))),
+                    )
+                    srow = cur.fetchone()
+            if srow is not None:
+                from guardrails import check_dish_safety
+
+                safety_res = check_dish_safety(
+                    srow[4],
+                    list(srow[5] or []),
+                    srow[0],
+                    srow[1],
+                    list(srow[2] or []),
+                    srow[3],
+                )
+                if not safety_res.allowed:
+                    violations.append(f"swap_safety_violation:{safety_res.code}")
         if not violations:
             new_name = cart_items[0].get("dish_name")
-            notes.append(f"Swapped {first_dish_id} -> {cart_items[0].get('dish_id')} ({new_name}), version {v1}->{db.get('cart_version')}.")
+            new_spice = cart_items[0].get("spice_level")
+            notes.append(
+                f"Swapped {first_dish_id} (spice {first_spice}) -> {cart_items[0].get('dish_id')} "
+                f"({new_name}, spice {new_spice}), version {v1}->{db.get('cart_version')}."
+            )
 
     elif name == "over_rs_2000":
         t1 = _send_mt_turn(

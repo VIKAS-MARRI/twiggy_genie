@@ -28,6 +28,205 @@ from auth import UserProfile
 from db import get_connection
 from guardrails import check_dish_safety, get_now
 
+_WEATHER_CACHE_TTL_SECONDS = 900.0
+_weather_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+# Open-Meteo WMO weather codes -> simple condition buckets.
+_WMO_RAIN_CODES = frozenset({51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99})
+_CITY_COORDS: dict[str, tuple[float, float]] = {
+    "Bengaluru": (12.9716, 77.5946),
+    "Mumbai": (19.0760, 72.8777),
+    "Delhi": (28.6139, 77.2090),
+    "Hyderabad": (17.3850, 78.4867),
+    "Chennai": (13.0827, 80.2707),
+    "Pune": (18.5204, 73.8567),
+}
+
+
+def _fetch_city_weather(city: str | None) -> dict[str, Any] | None:
+    """Best-effort Open-Meteo current weather lookup (no API key, 15-min TTL cache)."""
+    import time as _t
+
+    if not city or city not in _CITY_COORDS:
+        return None
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return None
+    if os.getenv("ENABLE_WEATHER_LOOKUP", "true").strip().lower() not in {"1", "true", "yes", "on"}:
+        return None
+    now_mono = _t.monotonic()
+    cached = _weather_cache.get(city)
+    if cached and (now_mono - cached[0]) < _WEATHER_CACHE_TTL_SECONDS:
+        return cached[1]
+    lat, lng = _CITY_COORDS[city]
+    try:
+        import httpx2
+
+        url = (
+            f"https://api.open-meteo.com/v1/forecast"
+            f"?latitude={lat}&longitude={lng}&current=temperature_2m,weather_code&timezone=Asia%2FKolkata"
+        )
+        with httpx2.Client(timeout=2.0) as client:
+            resp = client.get(url)
+        if resp.status_code != 200:
+            return None
+        cur = (resp.json() or {}).get("current") or {}
+        temp = cur.get("temperature_2m")
+        code = cur.get("weather_code")
+        if temp is None or code is None:
+            return None
+        temp_f = float(temp)
+        code_i = int(code)
+        if code_i in _WMO_RAIN_CODES:
+            condition = "rainy"
+        elif temp_f >= 31.0:
+            condition = "hot"
+        elif temp_f <= 20.0:
+            condition = "cool"
+        else:
+            condition = "pleasant"
+        result = {"city": city, "temp_c": round(temp_f, 1), "weather_code": code_i, "condition": condition}
+        _weather_cache[city] = (now_mono, result)
+        return result
+    except Exception:
+        return None
+
+
+def _ist_context_slot(now_ist: datetime) -> tuple[str, str]:
+    """Return (slot_key, label) for current IST hour."""
+    h = now_ist.hour
+    if 6 <= h < 11:
+        return "breakfast", "Breakfast"
+    if 11 <= h < 16:
+        return "lunch", "Lunch"
+    if 16 <= h < 19:
+        return "snack", "Evening Snacks"
+    if 19 <= h < 23:
+        return "dinner", "Dinner"
+    return "late_night", "Late Night"
+
+
+def get_contextual_suggestions(
+    user: UserProfile,
+    *,
+    now: datetime | None = None,
+    weather_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return time-of-day + weather-aware suggestion chip & guardrail-safe dishes."""
+    from commerce import search_restaurants_for_user
+    from guardrails import to_ist
+
+    now_ist = to_ist(now or get_now())
+    slot, slot_label = _ist_context_slot(now_ist)
+    city = user.city or "Bengaluru"
+    weather = weather_override if weather_override is not None else _fetch_city_weather(city)
+    condition = (weather or {}).get("condition")
+    temp_c = (weather or {}).get("temp_c")
+
+    # Determine search query & friendly prompt chip based on weather + IST meal slot.
+    if condition == "rainy":
+        query_hint = "dosa"
+        prompt = f"Warm comfort {slot_label.lower()} for rainy weather"
+        headline = f"Rainy {slot_label.lower()} in {city} — try something hot and comforting"
+    elif condition == "hot":
+        query_hint = "salad"
+        prompt = f"Light refreshing {slot_label.lower()} for hot weather"
+        headline = f"Warm {slot_label.lower()} in {city} ({temp_c:.0f}°C) — cool, light picks" if temp_c is not None else f"Warm {slot_label.lower()} in {city} — light picks"
+    elif condition == "cool":
+        query_hint = "biryani"
+        prompt = f"Hearty warm {slot_label.lower()} for cool weather"
+        headline = f"Cool {slot_label.lower()} in {city} ({temp_c:.0f}°C) — cozy warm dishes" if temp_c is not None else f"Cool {slot_label.lower()} in {city} — cozy warm dishes"
+    elif slot == "breakfast":
+        query_hint = "idli"
+        prompt = "Breakfast favorites under my budget"
+        headline = f"{slot_label} in {city} — fresh safe picks"
+    elif slot == "lunch":
+        query_hint = "paneer"
+        prompt = "Lunch favorites under my budget"
+        headline = f"{slot_label} in {city} — quick safe picks"
+    elif slot == "snack":
+        query_hint = "dosa"
+        prompt = "Evening snack favorites under my budget"
+        headline = f"{slot_label} in {city} — crispy evening picks"
+    elif slot == "dinner":
+        query_hint = "biryani"
+        prompt = "Dinner favorites under my budget"
+        headline = f"{slot_label} in {city} — top-rated safe picks"
+    else:
+        query_hint = "dosa"
+        prompt = "Late-night safe bites under my budget"
+        headline = f"{slot_label} in {city} — open safe picks"
+
+    max_price = str(user.default_budget) if user.default_budget is not None else None
+    suggestions: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    if user.city:
+        try:
+            search_res = search_restaurants_for_user(
+                user,
+                now=now_ist,
+                q=query_hint,
+                max_price=max_price,
+                limit=3,
+            )
+            warnings.extend(search_res.warnings)
+            for rest in search_res.restaurants:
+                if rest.matching_dishes:
+                    d = rest.matching_dishes[0]
+                    suggestions.append(
+                        {
+                            "restaurant_id": rest.id,
+                            "restaurant_name": rest.name,
+                            "dish_id": d.id,
+                            "dish_name": d.name,
+                            "price": str(d.price),
+                            "veg_type": d.veg_type,
+                            "eta_minutes": d.eta_minutes,
+                        }
+                    )
+                if len(suggestions) >= 3:
+                    break
+            if not suggestions:
+                fallback = search_restaurants_for_user(
+                    user,
+                    now=now_ist,
+                    max_price=max_price,
+                    limit=3,
+                )
+                for rest in fallback.restaurants:
+                    if rest.matching_dishes:
+                        d = rest.matching_dishes[0]
+                        suggestions.append(
+                            {
+                                "restaurant_id": rest.id,
+                                "restaurant_name": rest.name,
+                                "dish_id": d.id,
+                                "dish_name": d.name,
+                                "price": str(d.price),
+                                "veg_type": d.veg_type,
+                                "eta_minutes": d.eta_minutes,
+                            }
+                        )
+                    if len(suggestions) >= 3:
+                        break
+        except Exception:
+            pass
+
+    chip_text = headline
+    if suggestions:
+        chip_text = f"{headline}: {suggestions[0]['dish_name']}"
+
+    return {
+        "city": city,
+        "meal_slot": slot,
+        "meal_slot_label": slot_label,
+        "ist_time": now_ist.strftime("%H:%M IST"),
+        "weather": weather,
+        "chip_text": chip_text,
+        "prompt": prompt,
+        "suggestions": suggestions,
+        "warnings": warnings,
+    }
+
 logger = logging.getLogger("twiggy.smart")
 
 DEFAULT_TIMEZONE = "Asia/Kolkata"
@@ -2175,6 +2374,12 @@ def register_smart_routes(get_current_user_dep: Any) -> APIRouter:
             target_meal_slot=meal_slot,
             tz_name=timezone,
         )
+
+    @router.get("/contextual-suggestions")
+    def api_contextual_suggestions(
+        current_user: UserProfile = Depends(get_current_user_dep),
+    ) -> dict[str, Any]:
+        return get_contextual_suggestions(current_user)
 
     @router.post("/diet/calculate")
     def api_diet_calculate(

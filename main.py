@@ -58,6 +58,7 @@ from auth import (
 from commerce import ensure_cart_constraint_columns, register_routes
 from db import close_pool, get_connection
 from genie import ensure_genie_tables, register_genie_routes
+from group_orders import ensure_group_order_tables, register_group_order_routes
 from mcp_auth import ensure_mcp_auth_tables, register_mcp_auth_routes
 from mcp_server import create_mcp_route, mcp_lifespan
 from orders import register_order_routes
@@ -87,6 +88,7 @@ async def _schedule_worker_loop(interval_seconds: float) -> None:
 async def lifespan(_app: FastAPI):
     ensure_cart_constraint_columns()
     ensure_genie_tables()
+    ensure_group_order_tables()
     ensure_smart_tables()
     ensure_mcp_auth_tables()
     worker_task: asyncio.Task[None] | None = None
@@ -685,6 +687,7 @@ def create_eval_token(payload: EvalTokenRequest, request: Request) -> EvalTokenR
 app.include_router(register_routes(get_current_user))
 app.include_router(register_order_routes(get_current_user))
 app.include_router(register_genie_routes(get_current_user))
+app.include_router(register_group_order_routes(get_current_user))
 app.include_router(register_smart_routes(get_current_user))
 app.include_router(register_mcp_auth_routes(get_current_user))
 app.router.routes.append(create_mcp_route())

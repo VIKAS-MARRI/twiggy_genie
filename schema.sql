@@ -392,3 +392,36 @@ CREATE TABLE IF NOT EXISTS mcp_order_approvals (
     resolved_at       TIMESTAMPTZ,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 20. group_orders (shareable link group ordering sessions)
+CREATE TABLE IF NOT EXISTS group_orders (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    share_token    TEXT NOT NULL UNIQUE,
+    host_user_id   UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    restaurant_id  TEXT NOT NULL REFERENCES restaurants(id) ON DELETE RESTRICT,
+    title          TEXT NOT NULL DEFAULT 'Group Order',
+    status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'ordered', 'closed')),
+    order_id       UUID REFERENCES orders(id) ON DELETE SET NULL,
+    expires_at     TIMESTAMPTZ NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_orders_host_created
+    ON group_orders (host_user_id, created_at DESC);
+
+-- 21. group_order_items (guardrail-checked participant items)
+CREATE TABLE IF NOT EXISTS group_order_items (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    group_order_id    UUID NOT NULL REFERENCES group_orders(id) ON DELETE CASCADE,
+    participant_name  TEXT NOT NULL,
+    dish_id           TEXT NOT NULL REFERENCES dishes(id) ON DELETE RESTRICT,
+    quantity          SMALLINT NOT NULL CHECK (quantity > 0 AND quantity <= 20),
+    diet              TEXT,
+    allergens         TEXT[] NOT NULL DEFAULT '{}',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (group_order_id, participant_name, dish_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_order_items_group
+    ON group_order_items (group_order_id, created_at ASC);

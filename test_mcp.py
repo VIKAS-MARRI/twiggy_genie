@@ -296,3 +296,64 @@ def test_mcp_full_flow_tool_schemas_and_cross_user_isolation(
                     assert cancelled["status"] == "CANCELLED"
 
     asyncio.run(_run())
+
+
+def test_parse_optional_decimal_accepts_numbers_and_rejects_invalid() -> None:
+    from fastapi import HTTPException
+    from commerce import _parse_optional_decimal
+
+    assert _parse_optional_decimal(None, "max_price") is None
+    assert _parse_optional_decimal("", "max_price") is None
+    assert _parse_optional_decimal("   ", "max_price") is None
+    assert _parse_optional_decimal(300, "max_price") == Decimal("300")
+    assert _parse_optional_decimal(300.5, "max_price") == Decimal("300.5")
+    assert _parse_optional_decimal(" 299.99 ", "max_price") == Decimal("299.99")
+
+    for bad in (True, False, "NaN", "Inf", "-Inf", float("nan"), float("inf"), "abc", "₹300"):
+        with pytest.raises(HTTPException) as exc_info:
+            _parse_optional_decimal(bad, "max_price")
+        assert exc_info.value.status_code == 422
+
+
+def test_mcp_search_accepts_numeric_max_price_and_min_rating(
+    live_server_url: str,
+    created_user_ids: list[str],
+) -> None:
+    token, _ = _mint_eval_user(
+        live_server_url, created_user_ids, diet="veg", allergens=[], city="Bengaluru"
+    )
+
+    async def _run() -> None:
+        async with httpx2.AsyncClient(
+            headers={"Authorization": f"Bearer {token}"}, timeout=30.0
+        ) as http_c:
+            async with streamable_http_client(
+                f"{live_server_url}/mcp", http_client=http_c
+            ) as (read_s, write_s):
+                async with ClientSession(read_s, write_s) as session:
+                    await session.initialize()
+                    tools_res = await session.list_tools()
+                    search_tool = next(t for t in tools_res.tools if t.name == "search_restaurants")
+                    assert "plain number" in search_tool.description.lower()
+
+                    res = _parse_tool_json(
+                        await session.call_tool(
+                            "search_restaurants",
+                            {"max_price": 400, "min_rating": 4.0},
+                        )
+                    )
+                    assert res["total"] > 0
+
+                    bad_zero = await session.call_tool(
+                        "search_restaurants",
+                        {"max_price": 0},
+                    )
+                    assert bad_zero.is_error is True
+
+                    bad_str = await session.call_tool(
+                        "search_restaurants",
+                        {"max_price": "abc"},
+                    )
+                    assert bad_str.is_error is True
+
+    asyncio.run(_run())

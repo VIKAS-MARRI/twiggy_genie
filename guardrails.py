@@ -298,7 +298,7 @@ def is_restaurant_open(
 ) -> GuardrailResult:
     """Return whether a restaurant is open right now in IST (handles overnight hours).
 
-    is_open=False ALWAYS blocks ordering regardless of ENFORCE_REALTIME_HOURS.
+    is_open=False ALWAYS blocks ordering regardless of ENFORCE_OPEN_HOURS.
     """
     if is_open is not True:
         return GuardrailResult(

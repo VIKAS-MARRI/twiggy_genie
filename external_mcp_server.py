@@ -197,20 +197,41 @@ def _to_json_dict(obj: Any) -> dict[str, Any]:
 
 @external_mcp_server.tool(
     name="search_restaurants",
-    description="Search safe open restaurants in the user's city matching cuisine or query.",
+    description=(
+        "Search safe open restaurants in the user's city matching cuisine or query. "
+        "max_price and min_rating take plain numbers without currency symbols, e.g. 300."
+    ),
     annotations=_READ_ANN,
 )
 def ext_search_restaurants(
     query: str | None = None,
     cuisine: str | None = None,
+    max_price: int | float | str | None = None,
+    min_rating: int | float | str | None = None,
+    exclude_allergens: list[str] | None = None,
     open_only: bool = True,
 ) -> dict[str, Any]:
     return _exec_audited(
         "search_restaurants",
-        {"query": query, "cuisine": cuisine, "open_only": open_only},
+        {
+            "query": query,
+            "cuisine": cuisine,
+            "max_price": max_price,
+            "min_rating": min_rating,
+            "exclude_allergens": exclude_allergens,
+            "open_only": open_only,
+        },
         lambda _p, u: _to_json_dict(
             search_restaurants_for_user(
-                u, now=get_now(), q=query, cuisine=cuisine, include_closed=not open_only, limit=25
+                u,
+                now=get_now(),
+                q=query,
+                cuisine=cuisine,
+                max_price=max_price,
+                min_rating=min_rating,
+                exclude_allergens=exclude_allergens,
+                include_closed=not open_only,
+                limit=25,
             )
         ),
     )
@@ -218,14 +239,33 @@ def ext_search_restaurants(
 
 @external_mcp_server.tool(
     name="get_restaurant_menu",
-    description="Get the guardrail-filtered menu for a restaurant (never includes raw descriptions).",
+    description=(
+        "Get the guardrail-filtered menu for a restaurant (never includes raw descriptions). "
+        "max_price takes a plain number without currency symbols, e.g. 300."
+    ),
     annotations=_READ_ANN,
 )
-def ext_get_restaurant_menu(restaurant_id: str) -> dict[str, Any]:
+def ext_get_restaurant_menu(
+    restaurant_id: str,
+    max_price: int | float | str | None = None,
+    exclude_allergens: list[str] | None = None,
+) -> dict[str, Any]:
     return _exec_audited(
         "get_restaurant_menu",
-        {"restaurant_id": restaurant_id},
-        lambda _p, u: _to_json_dict(get_menu_for_user(u, restaurant_id, now=get_now())),
+        {
+            "restaurant_id": restaurant_id,
+            "max_price": max_price,
+            "exclude_allergens": exclude_allergens,
+        },
+        lambda _p, u: _to_json_dict(
+            get_menu_for_user(
+                u,
+                restaurant_id,
+                now=get_now(),
+                max_price=max_price,
+                exclude_allergens=exclude_allergens,
+            )
+        ),
     )
 
 
@@ -386,14 +426,22 @@ def ext_get_cart() -> dict[str, Any]:
 
 @external_mcp_server.tool(
     name="add_to_cart",
-    description="Add a dish to the cart (enforces user diet/allergen guardrails and restaurant open status).",
+    description="Add a dish to the cart (enforces user diet/allergen guardrails, optional exclude_allergens, and restaurant open status).",
     annotations=_WRITE_ANN,
 )
-def ext_add_to_cart(dish_id: str, quantity: int = 1) -> dict[str, Any]:
+def ext_add_to_cart(
+    dish_id: str,
+    quantity: int = 1,
+    exclude_allergens: list[str] | None = None,
+) -> dict[str, Any]:
     return _exec_audited(
         "add_to_cart",
-        {"dish_id": dish_id, "quantity": quantity},
-        lambda _p, u: _to_json_dict(add_or_set_cart_item_for_user(u, dish_id, int(quantity), now=get_now())),
+        {"dish_id": dish_id, "quantity": quantity, "exclude_allergens": exclude_allergens},
+        lambda _p, u: _to_json_dict(
+            add_or_set_cart_item_for_user(
+                u, dish_id, int(quantity), now=get_now(), exclude_allergens=exclude_allergens
+            )
+        ),
     )
 
 

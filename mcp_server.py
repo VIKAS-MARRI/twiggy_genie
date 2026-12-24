@@ -247,8 +247,9 @@ def _strip_null_optional_tool_args(body: bytes) -> bytes:
     name="search_restaurants",
     description=(
         "Search open restaurants in the authenticated user's city. Filters by optional "
-        "restaurant/cuisine/dish query (q), cuisine, veg/diet narrowing, max_price (exact "
-        "rupees string), min_rating (0-5), spice_min/spice_max (0-5), max_eta (minutes), "
+        "restaurant/cuisine/dish query (q), cuisine, veg/diet narrowing, max_price "
+        "(plain number without currency symbols, e.g. 300), min_rating (0-5, plain number "
+        "without symbols, e.g. 4.2), spice_min/spice_max (0-5), max_eta (minutes), "
         "and exclude_allergens (additional allergens to exclude beyond the user's saved "
         "profile; unsupported allergens fail closed). Automatically enforces the user's diet, "
         "allergen exclusions, and IST open hours (including overnight windows). Returns "
@@ -260,8 +261,14 @@ async def search_restaurants(
     q: str | None = None,
     cuisine: str | None = None,
     veg: VegFilter | None = None,
-    max_price: str | None = None,
-    min_rating: str | None = None,
+    max_price: int | float | str | None = Field(
+        default=None,
+        description="Maximum dish price. Plain number without currency symbols, e.g. 300",
+    ),
+    min_rating: int | float | str | None = Field(
+        default=None,
+        description="Minimum restaurant rating (0-5). Plain number without currency symbols, e.g. 4.2",
+    ),
     spice_min: StrictInt | None = None,
     spice_max: StrictInt | None = None,
     max_eta: StrictInt | None = None,
@@ -298,16 +305,19 @@ async def search_restaurants(
     description=(
         "Retrieve a restaurant's menu filtered by the authenticated user's diet, saved "
         "allergens, and optional exclude_allergens list, with optional dish-name search (q), "
-        "veg narrowing, max_price, spice_min/spice_max (0-5), and max_eta filters. Returns "
-        "dish IDs, allergens, prices, prep times, ETAs, and open status. Never returns "
-        "restaurant descriptions."
+        "veg narrowing, max_price (plain number without currency symbols, e.g. 300), "
+        "spice_min/spice_max (0-5), and max_eta filters. Returns dish IDs, allergens, "
+        "prices, prep times, ETAs, and open status. Never returns restaurant descriptions."
     ),
 )
 async def get_menu(
     restaurant_id: str,
     q: str | None = None,
     veg: VegFilter | None = None,
-    max_price: str | None = None,
+    max_price: int | float | str | None = Field(
+        default=None,
+        description="Maximum dish price. Plain number without currency symbols, e.g. 300",
+    ),
     spice_min: StrictInt | None = None,
     spice_max: StrictInt | None = None,
     max_eta: StrictInt | None = None,

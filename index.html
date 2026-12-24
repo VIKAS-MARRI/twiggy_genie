@@ -2461,6 +2461,7 @@
           </div>
 
           <div class="chat-composer">
+            <div id="context-suggestion-bar" class="quick-prompts hidden" aria-label="Time and weather suggestion"></div>
             <div id="quick-prompts" class="quick-prompts"></div>
             <div id="voice-bar" class="voice-bar">
               <select id="voice-lang" class="voice-lang" aria-label="Mic language">
@@ -2769,6 +2770,7 @@
           <div class="drawer-head-sub">Shared live between Food &amp; Genie <span id="cart-version-badge"
               class="badge">v0</span></div>
         </div>
+        <button id="open-group-order-btn" class="btn btn-secondary btn-sm" type="button">Group Order</button>
         <button id="close-cart-btn" class="btn btn-secondary btn-sm" type="button">Close</button>
       </div>
       <div class="drawer-body">
@@ -2776,6 +2778,77 @@
         <div id="cart-success" class="banner banner-success hidden"></div>
         <div id="cart-body"></div>
         <div id="checkout-preview-container"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GROUP ORDER MODAL (HOST + SHARED LINK GUEST VIEW) -->
+  <div id="group-order-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="group-order-title">
+    <div class="modal-card">
+      <div class="card-head">
+        <h2 id="group-order-title" class="card-title">Group Order</h2>
+        <button id="close-group-order-btn" class="btn btn-secondary btn-sm" type="button">Close</button>
+      </div>
+      <div id="group-order-error" class="banner banner-error hidden" role="alert"></div>
+      <div id="group-order-success" class="banner banner-success hidden"></div>
+      <div id="group-order-create-section">
+        <p class="hint">Start a shareable link so friends can add items (diet &amp; allergens enforced in code). Only you can check out.</p>
+        <div class="field-row">
+          <div class="field">
+            <label for="group-restaurant-id">Restaurant ID</label>
+            <input id="group-restaurant-id" type="text" placeholder="e.g. R001">
+          </div>
+          <div class="field">
+            <label for="group-title-input">Title</label>
+            <input id="group-title-input" type="text" value="Team Lunch">
+          </div>
+        </div>
+        <button id="create-group-btn" class="btn btn-primary btn-sm" type="button">Create Shareable Link</button>
+      </div>
+      <div id="group-order-active-section" class="hidden">
+        <div id="group-order-meta" class="hint"></div>
+        <div class="field-row">
+          <input id="group-share-url" type="text" readonly aria-label="Shareable group order link">
+          <button id="copy-group-link-btn" class="btn btn-secondary btn-sm" type="button">Copy Link</button>
+        </div>
+        <form id="group-add-item-form">
+          <div class="field-row">
+            <div class="field">
+              <label for="group-guest-name">Your name</label>
+              <input id="group-guest-name" type="text" required placeholder="e.g. Aarav">
+            </div>
+            <div class="field">
+              <label for="group-dish-select">Dish</label>
+              <select id="group-dish-select" required></select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="group-guest-qty">Qty</label>
+              <input id="group-guest-qty" type="number" min="1" max="20" value="1">
+            </div>
+            <div class="field">
+              <label for="group-guest-diet">Diet (optional)</label>
+              <select id="group-guest-diet">
+                <option value="">Any</option>
+                <option value="veg">veg</option>
+                <option value="jain">jain</option>
+                <option value="eggetarian">eggetarian</option>
+                <option value="nonveg">nonveg</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="group-guest-allergens">Exclude allergens</label>
+              <input id="group-guest-allergens" type="text" placeholder="e.g. peanut, dairy">
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm" type="submit">Add to Group Order</button>
+        </form>
+        <div id="group-order-items-list" style="margin-top:12px"></div>
+        <div id="group-order-host-actions" class="hidden" style="margin-top:12px">
+          <button id="group-checkout-btn" class="btn btn-yes btn-sm" type="button">Preview Group Checkout</button>
+        </div>
       </div>
     </div>
   </div>
@@ -6030,6 +6103,186 @@
         }
       });
 
+      /* --- Contextual Time-of-Day & Weather Suggestion Chip (Bonus) --- */
+      async function loadContextualSuggestion() {
+        const bar = el("context-suggestion-bar");
+        if (!bar || !state.token) return;
+        try {
+          const data = await apiFetch("/api/smart/contextual-suggestions");
+          clearNode(bar);
+          if (data && data.chip_text && data.prompt) {
+            const chip = makeEl("button", "chip", data.chip_text);
+            chip.type = "button";
+            chip.addEventListener("click", () => {
+              if (state.sending) return;
+              applyRoute("genie", true);
+              sendMessage(data.prompt);
+            });
+            bar.appendChild(chip);
+            bar.classList.remove("hidden");
+          }
+        } catch (_err) {
+          bar.classList.add("hidden");
+        }
+      }
+
+      /* --- Group Orders via Shareable Link (Bonus) --- */
+      let activeGroupToken = "";
+      function openGroupModal(token) {
+        const modal = el("group-order-modal");
+        if (!modal) return;
+        hideBanner("group-order-error");
+        hideBanner("group-order-success");
+        const restInput = el("group-restaurant-id");
+        if (state.cart && state.cart.restaurant_id && restInput && !restInput.value) {
+          restInput.value = state.cart.restaurant_id;
+        }
+        modal.classList.remove("hidden");
+        if (token) {
+          loadGroupOrder(token);
+        } else {
+          el("group-order-create-section").classList.toggle("hidden", !state.token);
+          if (activeGroupToken) loadGroupOrder(activeGroupToken);
+          else el("group-order-active-section").classList.add("hidden");
+        }
+      }
+
+      async function loadGroupOrder(token) {
+        activeGroupToken = token;
+        try {
+          const res = await fetch("/api/group-orders/" + encodeURIComponent(token));
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "Could not load group order.");
+          el("group-order-create-section").classList.add("hidden");
+          el("group-order-active-section").classList.remove("hidden");
+          const r = data.restaurant || {};
+          el("group-order-meta").textContent =
+            (data.title || "Group Order") + " · " + (r.name || r.id || "") +
+            " (" + (r.city || "") + ") · Status: " + data.status +
+            " · Subtotal: Rs " + data.subtotal;
+          el("group-share-url").value = window.location.origin + "/?group=" + encodeURIComponent(token);
+
+          const sel = el("group-dish-select");
+          clearNode(sel);
+          (data.menu || []).forEach((d) => {
+            const opt = makeEl("option", "", d.name + " (Rs " + d.price + ", " + d.veg_type + ")");
+            opt.value = d.id;
+            sel.appendChild(opt);
+          });
+
+          const list = el("group-order-items-list");
+          clearNode(list);
+          const splits = data.split_by_participant || [];
+          if (!splits.length) {
+            list.appendChild(makeEl("div", "hint", "No items added yet. Invite friends with the link above!"));
+          } else {
+            splits.forEach((p) => {
+              const row = makeEl("div", "cart-item-row");
+              const info = makeEl("div", "");
+              info.appendChild(makeEl("strong", "", p.participant_name + " — Rs " + p.subtotal));
+              const detailTxt = (p.items || []).map((it) => it.quantity + "× " + it.dish_name).join(", ");
+              info.appendChild(makeEl("div", "cart-item-sub", detailTxt));
+              row.appendChild(info);
+              list.appendChild(row);
+            });
+          }
+
+          el("group-order-host-actions").classList.toggle("hidden", !state.token || data.status !== "open");
+        } catch (err) {
+          showBanner("group-order-error", err.message || "Could not load group order.");
+        }
+      }
+
+      if (el("open-group-order-btn")) {
+        el("open-group-order-btn").addEventListener("click", () => openGroupModal(""));
+      }
+      if (el("close-group-order-btn")) {
+        el("close-group-order-btn").addEventListener("click", () => el("group-order-modal").classList.add("hidden"));
+      }
+      if (el("create-group-btn")) {
+        el("create-group-btn").addEventListener("click", async () => {
+          hideBanner("group-order-error");
+          const rid = (el("group-restaurant-id").value || "").trim();
+          const title = (el("group-title-input").value || "Group Order").trim();
+          if (!rid) {
+            showBanner("group-order-error", "Enter a restaurant ID (e.g. R001).");
+            return;
+          }
+          try {
+            const data = await apiFetch("/api/group-orders", {
+              method: "POST",
+              body: { restaurant_id: rid, title: title },
+            });
+            showBanner("group-order-success", "Group order link ready! Share it with friends.");
+            await loadGroupOrder(data.share_token);
+          } catch (err) {
+            showBanner("group-order-error", err.message || "Could not create group order.");
+          }
+        });
+      }
+      if (el("copy-group-link-btn")) {
+        el("copy-group-link-btn").addEventListener("click", async () => {
+          const url = el("group-share-url").value;
+          try {
+            await navigator.clipboard.writeText(url);
+            showBanner("group-order-success", "Link copied to clipboard!");
+          } catch (_err) {
+            showBanner("group-order-success", "Copy this link: " + url);
+          }
+        });
+      }
+      if (el("group-add-item-form")) {
+        el("group-add-item-form").addEventListener("submit", async (evt) => {
+          evt.preventDefault();
+          hideBanner("group-order-error");
+          hideBanner("group-order-success");
+          const rawAllergens = (el("group-guest-allergens").value || "").trim();
+          const excludeAllergens = rawAllergens
+            ? rawAllergens.split(",").map((s) => s.trim()).filter(Boolean)
+            : [];
+          const payload = {
+            participant_name: (el("group-guest-name").value || "").trim(),
+            dish_id: el("group-dish-select").value,
+            quantity: Number(el("group-guest-qty").value || 1),
+            diet: el("group-guest-diet").value || null,
+            exclude_allergens: excludeAllergens,
+          };
+          try {
+            const res = await fetch("/api/group-orders/" + encodeURIComponent(activeGroupToken) + "/items", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              const msg = (data.detail && data.detail.message) ? data.detail.message : (data.detail || "Could not add item.");
+              throw new Error(msg);
+            }
+            showBanner("group-order-success", "Added to group order!");
+            await loadGroupOrder(activeGroupToken);
+          } catch (err) {
+            showBanner("group-order-error", err.message || "Could not add item.");
+          }
+        });
+      }
+      if (el("group-checkout-btn")) {
+        el("group-checkout-btn").addEventListener("click", async () => {
+          hideBanner("group-order-error");
+          try {
+            await apiFetch("/api/group-orders/" + encodeURIComponent(activeGroupToken) + "/checkout", {
+              method: "POST",
+              body: {},
+            });
+            el("group-order-modal").classList.add("hidden");
+            await refreshCart();
+            el("cart-drawer").classList.remove("hidden");
+            showBanner("cart-success", "Group order synced to your cart! Review preview to confirm.");
+          } catch (err) {
+            showBanner("group-order-error", err.message || "Could not preview group checkout.");
+          }
+        });
+      }
+
       /* --- Boot --- */
       async function enterApp() {
         if (!state.profile) {
@@ -6045,10 +6298,15 @@
         renderConstraintChips();
         const startRoute = normalizeRoute(window.location.hash || "#food");
         applyRoute(startRoute, true);
-        await Promise.all([refreshCart(), refreshOrders(), refreshConversations(), fetchRestaurants()]);
+        await Promise.all([refreshCart(), refreshOrders(), refreshConversations(), fetchRestaurants(), loadContextualSuggestion()]);
       }
 
       initVoiceControls();
+
+      const _initialGroup = new URLSearchParams(window.location.search).get("group");
+      if (_initialGroup) {
+        openGroupModal(_initialGroup);
+      }
 
       if (state.token) {
         enterApp().catch(() => {

@@ -14,7 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from db import get_connection
-from guardrails import merge_effective_allergens, tighten_max_decimal, tighten_max_int
+from guardrails import (
+    PERSISTABLE_ALLERGENS,
+    UNTRACKED_ALLERGENS,
+    merge_effective_allergens,
+    tighten_max_decimal,
+    tighten_max_int,
+)
 
 # Strict whole-message confirmation phrases (English + Hinglish).
 # Casual/ambiguous acknowledgments ("ok", "okay", "sure", "ha", "y") are excluded.
@@ -165,6 +171,8 @@ _ALLERGEN_TERM_MAP: dict[str, str] = {
     "machli": "fish",
     "sesame": "sesame",
     "til": "sesame",
+    "mustard": "mustard",
+    "sarson": "mustard",
 }
 _ALLERGEN_ALT = "|".join(
     sorted((re.escape(k) for k in _ALLERGEN_TERM_MAP), key=len, reverse=True)
@@ -192,7 +200,8 @@ _NEGATED_ALLERGY_CLAUSE_RE = re.compile(
     r"\b(?:i\s+)?(?:don'?t|do\s+not|never)\s+have\s+(?:a|an|any)?\s*[a-z][a-z\s-]{0,40}?\s*(?:allergy|intolerance)\b",
     re.I,
 )
-_LIST_CLAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
+# Explicit allergy/intolerance phrasing: unknown words are preserved so guardrails fail closed.
+_EXPLICIT_LIST_CLAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
     # "allergic to X, Y and Z" / "allergy to X and Y" / "intolerant to X"
     re.compile(
         r"\b(?:allergic|allergy|intolerant)\s+to\s+(?:any\s+)?([a-z][a-z\s,-]{0,80}?)(?=[.;!?\n]|(?:\s+\b(?:but|so|please|for|under|within|in\s+\d|i\s+want|i\s+need|show|order|get)\b)|$)",
@@ -208,6 +217,11 @@ _LIST_CLAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?:^|[.;!?\n]\s*)([a-z][a-z\s,-]{0,60}?)\s+makes?\s+me\s+(?:sick|ill|nauseous|vomit)\b",
         re.I,
     ),
+)
+# Casual exclusion phrasing: accept ONLY tracked allergens + UNTRACKED_ALLERGENS
+# so ordinary requests ("no onion", "sugar free", "without ice", "skip the drinks")
+# never lock out every dish on the menu.
+_CASUAL_LIST_CLAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
     # "no X, Y or Z" / "without X, Y and Z" / "avoid X" / "skip X" / "exclude X" / "bina X aur Y"
     re.compile(
         r"\b(?:no|without|bina|avoid|skip|exclude)\s+(?:any\s+)?([a-z][a-z\s,-]{0,80}?)(?=[.;!?\n]|(?:\s+\b(?:but|so|please|allergy|allergic|ke\b|under|within|in\s+\d|veg\b|jain\b|dessert|dosa|biryani|curry|meal|options|food|dish)\b)|$)",
@@ -224,17 +238,20 @@ _LIST_CLAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.I,
     ),
 )
-_SINGLE_ALLERGEN_PATTERNS: tuple[re.Pattern[str], ...] = (
+_EXPLICIT_SINGLE_PATTERNS: tuple[re.Pattern[str], ...] = (
     # "peanut allergy", "soy se allergy", "lactose intolerance"
     re.compile(rf"\b({_ALLERGEN_ALT})\s+(?:se\s+)?(?:allergy|allergic|intolerance|intolerant)\b", re.I),
-    # "nut-free", "gluten free", "dairy-free", "tree nut free"
-    re.compile(rf"\b({_ALLERGEN_ALT})[\s-]+free\b", re.I),
-    # Direct known allergen in short "no <allergen>" even when followed by dish word ("no peanut butter")
-    re.compile(rf"\b(?:no|without|bina|avoid|skip|exclude)\s+(?:any\s+)?({_ALLERGEN_ALT})\b", re.I),
-    # Unknown single-word allergy: "kiwi allergy", "mustard se allergy", "sesame-free"
+    # Unknown single-word allergy: "kiwi allergy", "mustard se allergy"
     re.compile(r"\b([a-z]{3,24})\s+(?:se\s+)?(?:allergy|intolerance)\b", re.I),
-    re.compile(r"\b([a-z]{3,24})[\s-]+free\b", re.I),
 )
+_CASUAL_SINGLE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # "nut-free", "gluten free", "dairy-free", "tree nut free", "fish-free"
+    re.compile(rf"\b({_ALLERGEN_ALT})[\s-]+free\b", re.I),
+    # Direct known/untracked allergen in short "no <allergen>" even when followed by dish word ("no peanut butter")
+    re.compile(rf"\b(?:no|without|bina|avoid|skip|exclude)\s+(?:any\s+)?({_ALLERGEN_ALT})\b", re.I),
+)
+_LIST_CLAUSE_PATTERNS = _EXPLICIT_LIST_CLAUSE_PATTERNS + _CASUAL_LIST_CLAUSE_PATTERNS
+_SINGLE_ALLERGEN_PATTERNS = _EXPLICIT_SINGLE_PATTERNS + _CASUAL_SINGLE_PATTERNS
 _NEGATED_ALLERGY_PREFIX_RE = re.compile(r"\b(?:not|never|no\s+longer)\s*$", re.I)
 
 # Deterministic price (max_total) and delivery ETA (max_eta) extractors.
@@ -264,7 +281,7 @@ _PRICE_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-def _split_allergen_candidates(raw_clause: str) -> list[str]:
+def _split_allergen_candidates(raw_clause: str, *, allow_unknown: bool = True) -> list[str]:
     parts = re.split(r"\s*(?:,|/|\band\b|\bor\b|\baur\b|\bya\b)\s*", raw_clause.strip().lower())
     out: list[str] = []
     for part in parts:
@@ -290,8 +307,8 @@ def _split_allergen_candidates(raw_clause: str) -> list[str]:
                 if canonical not in out:
                     out.append(canonical)
                 matched_known = True
-        if not matched_known:
-            # Preserve unknown allergen word so guardrails fail closed.
+        if not matched_known and allow_unknown:
+            # Preserve unknown allergen word ONLY from explicit allergy/intolerance phrasing.
             token = words[0].strip("-")
             if len(token) >= 3 and token not in _NON_ALLERGEN_WORDS and token not in out:
                 out.append(token)
@@ -867,15 +884,24 @@ def extract_chat_safety_constraints(user_message: str) -> tuple[list[str], str |
         if term and term not in _NON_ALLERGEN_WORDS and term not in found_allergens:
             found_allergens.append(term)
 
-    for pat in _LIST_CLAUSE_PATTERNS:
+    for pat in _EXPLICIT_LIST_CLAUSE_PATTERNS:
         for match in pat.finditer(sanitized):
             prefix = sanitized[max(0, match.start() - 20) : match.start()]
             if _NEGATED_ALLERGY_PREFIX_RE.search(prefix):
                 continue
-            for item in _split_allergen_candidates(match.group(1)):
+            for item in _split_allergen_candidates(match.group(1), allow_unknown=True):
                 _add(item)
 
-    for pat in _SINGLE_ALLERGEN_PATTERNS:
+    for pat in _CASUAL_LIST_CLAUSE_PATTERNS:
+        for match in pat.finditer(sanitized):
+            prefix = sanitized[max(0, match.start() - 20) : match.start()]
+            if _NEGATED_ALLERGY_PREFIX_RE.search(prefix):
+                continue
+            for item in _split_allergen_candidates(match.group(1), allow_unknown=False):
+                if item in PERSISTABLE_ALLERGENS:
+                    _add(item)
+
+    for pat in _EXPLICIT_SINGLE_PATTERNS:
         for match in pat.finditer(sanitized):
             prefix = sanitized[max(0, match.start() - 20) : match.start()]
             if _NEGATED_ALLERGY_PREFIX_RE.search(prefix):
@@ -885,6 +911,18 @@ def extract_chat_safety_constraints(user_message: str) -> tuple[list[str], str |
                 continue
             mapped = _ALLERGEN_TERM_MAP.get(raw_term, raw_term)
             _add(mapped)
+
+    for pat in _CASUAL_SINGLE_PATTERNS:
+        for match in pat.finditer(sanitized):
+            prefix = sanitized[max(0, match.start() - 20) : match.start()]
+            if _NEGATED_ALLERGY_PREFIX_RE.search(prefix):
+                continue
+            raw_term = re.sub(r"\s+", " ", match.group(1).strip().lower())
+            if raw_term in _NON_ALLERGEN_WORDS:
+                continue
+            mapped = _ALLERGEN_TERM_MAP.get(raw_term)
+            if mapped and mapped in PERSISTABLE_ALLERGENS:
+                _add(mapped)
 
     low = text.lower()
     stricter_diet: str | None = None

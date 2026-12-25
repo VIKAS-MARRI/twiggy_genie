@@ -82,14 +82,27 @@ ALLERGEN_CASES: list[tuple[str, list[str], bool]] = [
     ("anda nahi khaa sakta", ["egg"], True),
     ("bina moongfali ke", ["peanut"], True),
     ("moongfali se allergy hai", ["peanut"], True),
-    # Unrecognised allergens MUST be extracted and fail closed
+    # Unrecognised allergens: explicit allergy phrasing stays fail-closed
     ("allergic to fish", ["fish"], False),
     ("I can't eat sesame", ["sesame"], False),
     ("mustard makes me sick", ["mustard"], False),
     ("allergic to kiwi and celery", ["celery", "kiwi"], False),
-    ("no lupin please", ["lupin"], False),
-    ("saffron mat daalna", ["saffron"], False),
+    ("I'm allergic to sesame", ["sesame"], False),
+    ("I'm allergic to kiwi", ["kiwi"], False),
+    ("kiwi se allergy hai", ["kiwi"], False),
+    ("no sesame please", ["sesame"], False),
+    ("fish-free meal", ["fish"], False),
+    ("mustard mat daalna", ["mustard"], False),
     ("allergic to peanuts and sesame", ["peanut", "sesame"], False),
+    # FIX 1: Ordinary food-preference phrasing must NOT become untracked allergens
+    ("no onion please", [], True),
+    ("no onion no garlic", [], True),
+    ("sugar free", [], True),
+    ("without ice", [], True),
+    ("no coriander", [], True),
+    ("skip the drinks", [], True),
+    ("no lupin please", [], True),
+    ("saffron mat daalna", [], True),
     # Negations MUST NOT add allergens
     ("I am not allergic to peanuts", [], True),
     ("not allergic to dairy or soy", [], True),
@@ -445,6 +458,71 @@ def test_cart_persists_extra_allergens_and_tightens_only(
             _p1_mcp_call(url, tok2, "place_order", {"confirmation_id": cid, "exclude_allergens": ["peanuts"]})
         )
         assert blocked_place.is_error and "allergen_conflict" in blocked_place.content[0].text
+    finally:
+        mcp_server._clock_provider = orig_clock
+
+
+@pytest.mark.integration
+def test_fix1_unknown_exclude_allergen_blocks_request_but_not_saved_on_cart(
+    shared_live_server_url: str, p1_user_ids: list[str]
+) -> None:
+    url = shared_live_server_url
+    orig_clock = mcp_server._clock_provider
+    mcp_server._clock_provider = lambda: datetime(2026, 12, 22, 13, 0, tzinfo=IST)
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT d.id FROM dishes d
+                    JOIN restaurants r ON r.id = d.restaurant_id
+                    WHERE r.city = 'Bengaluru' AND r.is_open = TRUE
+                      AND d.is_available = TRUE AND d.veg_type = 'veg'
+                      AND d.allergen_status = 'known'
+                    ORDER BY d.id LIMIT 1
+                    """
+                )
+                safe_dish = cur.fetchone()[0]
+
+        tok, uid = _mint_p1_user(url, p1_user_ids, diet="veg", allergens=[], budget=5000)
+
+        # 1. Unknown non-UNTRACKED_ALLERGENS value blocks THIS request
+        r_kiwi = asyncio.run(
+            _p1_mcp_call(url, tok, "add_to_cart", {"dish_id": safe_dish, "quantity": 1, "exclude_allergens": ["kiwi"]})
+        )
+        assert r_kiwi.is_error and "unsupported_allergen" in r_kiwi.content[0].text
+
+        # 2. It MUST NOT be saved on carts.extra_allergens
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT extra_allergens FROM carts WHERE user_id = %s::uuid", (uid,))
+                row = cur.fetchone()
+                assert row is None or "kiwi" not in list(row[0] or [])
+
+        # 3. Subsequent normal add_to_cart succeeds!
+        r_ok = asyncio.run(
+            _p1_mcp_call(url, tok, "add_to_cart", {"dish_id": safe_dish, "quantity": 1})
+        )
+        assert not r_ok.is_error, r_ok.content
+
+        # 4. UNTRACKED_ALLERGENS (sesame) MUST block AND persist on the cart
+        tok2, uid2 = _mint_p1_user(url, p1_user_ids, diet="veg", allergens=[], budget=5000)
+        r_ses = asyncio.run(
+            _p1_mcp_call(url, tok2, "add_to_cart", {"dish_id": safe_dish, "quantity": 1, "exclude_allergens": ["sesame"]})
+        )
+        assert r_ses.is_error and "unsupported_allergen" in r_ses.content[0].text
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT extra_allergens FROM carts WHERE user_id = %s::uuid", (uid2,))
+                assert "sesame" in list(cur.fetchone()[0] or [])
+
+        # 5. Ordinary chat phrasing "no onion no garlic" extracts [] -> normal add_to_cart succeeds
+        extracted, _ = genie.extract_chat_safety_constraints("no onion no garlic")
+        assert extracted == []
+        r_after = asyncio.run(
+            _p1_mcp_call(url, tok, "add_to_cart", {"dish_id": safe_dish, "quantity": 2, "exclude_allergens": extracted})
+        )
+        assert not r_after.is_error, r_after.content
     finally:
         mcp_server._clock_provider = orig_clock
 

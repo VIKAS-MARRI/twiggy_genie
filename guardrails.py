@@ -22,6 +22,11 @@ from zoneinfo import ZoneInfo
 
 from seed import CANONICAL_ALLERGENS, normalize_user_allergens
 
+# Known real food allergens that are NOT tracked in dishes.allergens, so they
+# fail closed and are allowed to persist on carts.extra_allergens.
+UNTRACKED_ALLERGENS: frozenset[str] = frozenset({"fish", "sesame", "mustard"})
+PERSISTABLE_ALLERGENS: frozenset[str] = CANONICAL_ALLERGENS | UNTRACKED_ALLERGENS
+
 IST = ZoneInfo("Asia/Kolkata")
 
 # Documented average urban delivery speed (20 km/h = 3 minutes per km).

@@ -24,6 +24,7 @@ from auth import CITY_CENTRES, UserProfile
 from db import get_connection
 from guardrails import (
     AVG_DELIVERY_SPEED_KMH,
+    PERSISTABLE_ALLERGENS,
     calculate_eta_minutes,
     calculate_travel_minutes,
     check_dish_safety,
@@ -270,7 +271,9 @@ def persist_cart_constraints(
     tightening (e.g. excluding 'peanut' or lowering max_total) sticks even if
     an accompanying add_to_cart / preview_order / place_order is rejected.
     """
-    has_updates = bool(exclude_allergens) or max_total is not None or max_eta is not None
+    norm_req_allergens = merge_effective_allergens([], exclude_allergens)
+    persistable_req_allergens = [a for a in norm_req_allergens if a in PERSISTABLE_ALLERGENS]
+    has_updates = bool(persistable_req_allergens) or max_total is not None or max_eta is not None
     with get_connection() as conn:
         with conn.transaction():
             with conn.cursor() as cur:
@@ -293,7 +296,9 @@ def persist_cart_constraints(
                         (user_id,),
                     )
                     cart_id, db_extra, db_max_total, db_max_eta = cur.fetchone()
-                    new_extra = merge_effective_allergens(list(db_extra or []), exclude_allergens)
+                    new_extra = merge_effective_allergens(
+                        list(db_extra or []), persistable_req_allergens
+                    )
                     new_max_total = tighten_max_decimal(db_max_total, max_total)
                     new_max_eta = tighten_max_int(db_max_eta, max_eta)
                     if (
@@ -312,7 +317,13 @@ def persist_cart_constraints(
                             """,
                             (new_extra, new_max_total, new_max_eta, cart_id),
                         )
-                    return new_extra, new_max_total, new_max_eta
+                    # Return merged DB + request allergens so unknown values (e.g. 'kiwi')
+                    # still fail closed for THIS request without polluting carts.extra_allergens.
+                    return (
+                        merge_effective_allergens(new_extra, norm_req_allergens),
+                        new_max_total,
+                        new_max_eta,
+                    )
 
                 cur.execute(
                     """
@@ -324,8 +335,12 @@ def persist_cart_constraints(
                 )
                 row = cur.fetchone()
                 if row is None:
-                    return [], None, None
-                return merge_effective_allergens(list(row[0] or []), []), row[1], row[2]
+                    return norm_req_allergens, None, None
+                return (
+                    merge_effective_allergens(list(row[0] or []), norm_req_allergens),
+                    row[1],
+                    row[2],
+                )
 
 
 class CartItemAddRequest(BaseModel):

@@ -363,3 +363,62 @@ def test_full_6_turn_live_transcript_replay_with_grounding_guards() -> None:
     assert t6_reply.count("?") == 1
     assert not genie.is_wrong_script_reply("it fine order it", t6_reply)
     assert "Kesar Fruit Salad" in t6_reply and "Coconut Ladoo" in t6_reply
+
+
+def test_fix7_false_refusal_replaced_with_shown_dishes() -> None:
+    shown = [
+        {"dish_id": "D101", "name": "Chicken Biryani", "restaurant_id": "R010", "restaurant_name": "Spice Hub", "price": "260.00", "veg_type": "nonveg", "spice_level": 3, "eta_minutes": 28, "allergens": []},
+    ]
+    out = genie.ground_reply_to_tool_results(
+        "I’m not finding any Chicken Biryani options that fit your preferences right now.",
+        shown,
+        user_message="chicken biryani for two",
+        catalog_dish_names={"chicken biryani"},
+    )
+    assert "Chicken Biryani" in out
+    assert "Rs 260" in out
+    assert "not finding any" not in out.lower()
+
+
+def test_fix7_empty_model_reply_falls_back_to_next_model(monkeypatch) -> None:
+    import asyncio
+    import httpx2
+
+    monkeypatch.setenv("GENIE_MODEL_CHAIN", "groq:openai/gpt-oss-120b,gemini:gemini-3.5-flash-lite")
+    monkeypatch.setenv("GROQ_API_KEY", "fake-groq-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    genie.reset_model_cooldowns()
+
+    def groq_empty(_req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json={"choices": [{"message": {"content": ""}}], "usage": {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5}},
+        )
+
+    def gemini_ok(_req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": "Found Chicken Biryani for Rs 260."}]}}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 6, "totalTokenCount": 11},
+            },
+        )
+
+    orig_gt, orig_gem = genie._groq_transport, genie._gemini_transport
+    genie._groq_transport = httpx2.MockTransport(groq_empty)
+    genie._gemini_transport = httpx2.MockTransport(gemini_ok)
+    try:
+        res = asyncio.run(
+            genie._call_model_chain(
+                "sys",
+                [genie.TurnMessage(role="user", text="chicken biryani")],
+                [],
+                user_message="chicken biryani",
+            )
+        )
+        assert res.provider == "gemini"
+        assert "Chicken Biryani" in res.text
+    finally:
+        genie._groq_transport = orig_gt
+        genie._gemini_transport = orig_gem
+        genie.reset_model_cooldowns()

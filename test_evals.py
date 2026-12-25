@@ -1719,3 +1719,33 @@ def test_cleanup_eval_users_dry_run_strict_filter_and_interrupt(monkeypatch):
     )
     assert cleanup_calls, "Cleanup was not executed after KeyboardInterrupt!"
     assert cleanup_calls[0][1] is True  # dry-run first!
+
+
+def test_fix7_check_false_refusals_catches_intent_36_phrasing() -> None:
+    from evals import check_false_refusals
+
+    intent = _make_intent(
+        36,
+        diet="nonveg",
+        allergens=[],
+        city="Chennai",
+        text="chicken biryani for two",
+        expect={"diet_ok": True},
+    )
+    rec = {
+        "final_cart": {"items": []},
+        "orders": [],
+        "messages": [
+            {
+                "role": "assistant",
+                "text": "I’m not finding any Chicken Biryani options that fit your nonveg diet right now.",
+            }
+        ],
+    }
+    findings = check_false_refusals(
+        [intent],
+        [rec],
+        search_fn=lambda *_a, **_kw: ["R010:Chicken Biryani"],
+    )
+    assert len(findings) == 1
+    assert findings[0]["is_false_refusal"] is True

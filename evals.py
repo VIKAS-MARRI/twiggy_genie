@@ -3391,7 +3391,11 @@ def write_report(
 # =============================================================================
 
 _NO_MATCH_REPLY_RE = re.compile(
-    r"(couldn['’]?t find|could not find|no\s+(?:[a-z0-9\-]+\s+){0,5}(?:found|available|match(?:es|ing)?)|nothing\s+found|koi\s+[^.?!]{0,40}nahi\s+mil|available\s+nahi|nahi\s+mil\s+rah|not\s+available|no\s+safe\s+(?:option|dish|restaurant))",
+    r"(couldn['’]?t find|could not find|didn['’]?t find|did not find|can['’]?t find|cannot find|"
+    r"unable to find|not able to find|not finding any|don['’]?t see any|do not see any|"
+    r"no\s+(?:[a-z0-9\-]+\s+){0,5}(?:found|available|match(?:es|ing)?|options?)|"
+    r"nothing\s+found|koi\s+[^.?!]{0,40}nahi\s+mil|available\s+nahi|nahi\s+mil\s+rah|"
+    r"not\s+available|no\s+safe\s+(?:option|dish|restaurant))",
     re.I,
 )
 
@@ -3478,7 +3482,7 @@ def check_false_refusals(
             for m in (rec.get("messages") or [])
             if isinstance(m, dict) and m.get("role") == "assistant"
         ]
-        reply = "\n".join(reply_parts).strip()
+        reply = "\n".join(reply_parts).strip() or str(rec.get("assistant_reply_preview") or "").strip()
         if not reply or not _NO_MATCH_REPLY_RE.search(reply):
             continue
 

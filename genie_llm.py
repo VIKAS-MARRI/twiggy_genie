@@ -1347,6 +1347,20 @@ async def _call_model_chain(
                 on_text_delta=target_delta_cb,
             )
             if (
+                not (res.text or "").strip()
+                and not res.tool_calls
+                and idx < len(chain) - 1
+            ):
+                next_key = chain[idx + 1].key
+                skip_reasons.append(f"{target.key}=empty_reply")
+                logger.warning(
+                    "genie_model_switch from=%s to=%s reason=empty_reply",
+                    target.key,
+                    next_key,
+                )
+                prev_target_key = target.key
+                continue
+            if (
                 user_message
                 and res.text
                 and not res.tool_calls

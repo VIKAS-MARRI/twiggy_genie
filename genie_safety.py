@@ -833,6 +833,16 @@ def post_refusal_clarify_question(shown_items: list[dict[str, Any]]) -> str:
     return "Which available dish from the menu would you like me to search for?"
 
 
+_NO_MATCH_CLAIM_RE = re.compile(
+    r"(couldn['’]?t find|could not find|didn['’]?t find|did not find|can['’]?t find|cannot find|"
+    r"unable to find|not able to find|not finding any|don['’]?t see any|do not see any|"
+    r"no\s+(?:[a-z0-9\-]+\s+){0,5}(?:found|available|match(?:es|ing)?|options?)|"
+    r"nothing\s+found|not\s+available|no\s+safe\s+(?:option|dish|restaurant)|"
+    r"koi\s+[^.?!]{0,40}nahi\s+mil|available\s+nahi|nahi\s+mil\s+rah)",
+    re.I,
+)
+
+
 def ground_reply_to_tool_results(
     reply_text: str,
     shown_items: list[dict[str, Any]],
@@ -853,13 +863,14 @@ def ground_reply_to_tool_results(
     ungrounded = find_ungrounded_dish_mentions(
         cleaned, shown_items, catalog_dish_names=catalog_dish_names
     )
+    false_refusal = bool(shown_items) and bool(_NO_MATCH_CLAIM_RE.search(cleaned))
     menu_question_instead_of_options = (
         bool(shown_items)
         and "?" in cleaned
         and not any(str(it.get("name") or "").lower() in cleaned.lower() for it in shown_items if it.get("name"))
     )
 
-    if bad_script or recipe_guess or ungrounded or menu_question_instead_of_options:
+    if bad_script or recipe_guess or ungrounded or false_refusal or menu_question_instead_of_options:
         if shown_items:
             return render_options_list(shown_items)
         return format_data_refusal(

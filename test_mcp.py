@@ -357,3 +357,74 @@ def test_mcp_search_accepts_numeric_max_price_and_min_rating(
                     assert bad_str.is_error is True
 
     asyncio.run(_run())
+
+
+def test_fix5_mcp_accepts_numeric_max_total_and_acknowledge_total(
+    live_server_url: str,
+    created_user_ids: list[str],
+) -> None:
+    token, _ = _mint_eval_user(
+        live_server_url, created_user_ids, diet="veg", allergens=[], city="Bengaluru", budget=500
+    )
+
+    async def _run() -> None:
+        async with httpx2.AsyncClient(
+            headers={"Authorization": f"Bearer {token}"}, timeout=30.0
+        ) as http_c:
+            async with streamable_http_client(
+                f"{live_server_url}/mcp", http_client=http_c
+            ) as (read_s, write_s):
+                async with ClientSession(read_s, write_s) as session:
+                    await session.initialize()
+
+                    # add_to_cart with int/float max_total
+                    ok_add = _parse_tool_json(
+                        await session.call_tool(
+                            "add_to_cart",
+                            {"dish_id": "D0001", "quantity": 1, "max_total": 1000},
+                        )
+                    )
+                    assert ok_add["items"][0]["quantity"] == 1
+
+                    # Reject bool, negative, NaN, Inf
+                    for bad in (True, -5, "NaN", "Inf"):
+                        r_bad = await session.call_tool(
+                            "add_to_cart",
+                            {"dish_id": "D0001", "quantity": 1, "max_total": bad},
+                        )
+                        assert r_bad.is_error is True, f"Expected error for max_total={bad!r}"
+
+                    # view_cart with float max_total
+                    ok_vc = _parse_tool_json(
+                        await session.call_tool("view_cart", {"max_total": 999.5})
+                    )
+                    assert ok_vc["items"][0]["quantity"] == 1
+
+                    # Over budget (2 * D0001 > 500) -> acknowledge_total accepts float/number
+                    _parse_tool_json(
+                        await session.call_tool("add_to_cart", {"dish_id": "D0001", "quantity": 2})
+                    )
+                    prev1 = _parse_tool_json(await session.call_tool("preview_order", {"max_total": 999.5}))
+                    exact_num = float(prev1["total_amount"])
+                    prev2 = _parse_tool_json(
+                        await session.call_tool("preview_order", {"acknowledge_total": exact_num})
+                    )
+                    assert prev2["confirmation_id"] is not None
+
+                    # Reject bool/negative/NaN/Inf for acknowledge_total
+                    for bad in (True, -10, "NaN", "Inf"):
+                        r_bad_ack = await session.call_tool(
+                            "preview_order", {"acknowledge_total": bad}
+                        )
+                        assert r_bad_ack.is_error is True, f"Expected error for acknowledge_total={bad!r}"
+
+                    # place_order accepts numeric max_total
+                    placed = _parse_tool_json(
+                        await session.call_tool(
+                            "place_order",
+                            {"confirmation_id": prev2["confirmation_id"], "max_total": 999.5},
+                        )
+                    )
+                    assert placed["status"] == "PLACED"
+
+    asyncio.run(_run())

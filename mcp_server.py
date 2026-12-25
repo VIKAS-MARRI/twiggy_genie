@@ -30,7 +30,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictFloat, StrictInt
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -342,23 +342,31 @@ async def get_menu(
     )
 
 
+def _reject_bool_numeric(value: Any, name: str) -> Any:
+    if isinstance(value, bool):
+        raise ToolError(f"{name} must be a positive number, not a boolean.")
+    return value
+
+
 @mcp_server.tool(
     name="add_to_cart",
     description=(
         "Set the exact quantity of a dish in the authenticated user's cart (for example, "
         "use quantity=2 for 'make it two'). Passing quantity=0 removes the dish from the "
         "cart. Enforces diet, saved allergens, optional exclude_allergens (persisted on the "
-        "cart, tighten-only), optional max_total / max_eta limits (persisted, tighten-only), "
-        "open-hours, and single-restaurant-per-cart rules, and bumps cart version on every change."
+        "cart, tighten-only), optional max_total / max_eta limits (persisted, tighten-only; "
+        "expires after 30 min or when cart clears), open-hours, and single-restaurant-per-cart "
+        "rules, and bumps cart version on every change."
     ),
 )
 async def add_to_cart(
     dish_id: str,
     quantity: StrictInt = 1,
     exclude_allergens: list[str] | None = None,
-    max_total: str | None = None,
+    max_total: StrictInt | StrictFloat | str | None = None,
     max_eta: StrictInt | None = None,
 ) -> CartResponse:
+    _reject_bool_numeric(max_total, "max_total")
     user = _get_current_user()
     now: datetime = _clock_provider()
     return await anyio.to_thread.run_sync(
@@ -386,9 +394,10 @@ async def add_to_cart(
 )
 async def view_cart(
     exclude_allergens: list[str] | None = None,
-    max_total: str | None = None,
+    max_total: StrictInt | StrictFloat | str | None = None,
     max_eta: StrictInt | None = None,
 ) -> CartResponse:
+    _reject_bool_numeric(max_total, "max_total")
     user = _get_current_user()
     now: datetime = _clock_provider()
     return await anyio.to_thread.run_sync(
@@ -418,12 +427,14 @@ async def view_cart(
     ),
 )
 async def preview_order(
-    acknowledge_total: str | None = None,
+    acknowledge_total: StrictInt | StrictFloat | str | None = None,
     exclude_allergens: list[str] | None = None,
-    max_total: str | None = None,
+    max_total: StrictInt | StrictFloat | str | None = None,
     max_eta: StrictInt | None = None,
     ctx: Context | None = None,
 ) -> OrderPreviewResponse:
+    _reject_bool_numeric(acknowledge_total, "acknowledge_total")
+    _reject_bool_numeric(max_total, "max_total")
     user = _get_current_user()
     now: datetime = _clock_provider()
     supports_elicit = _client_supports_form_elicitation(ctx)
@@ -498,9 +509,10 @@ async def preview_order(
 async def place_order(
     confirmation_id: str,
     exclude_allergens: list[str] | None = None,
-    max_total: str | None = None,
+    max_total: StrictInt | StrictFloat | str | None = None,
     max_eta: StrictInt | None = None,
 ) -> OrderResponse:
+    _reject_bool_numeric(max_total, "max_total")
     user = _get_current_user()
     now: datetime = _clock_provider()
     speedup: float = _speedup_provider()

@@ -39,7 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
 from auth import AuthError, UserProfile, extract_bearer_token
-from commerce import view_cart_for_user
+from commerce import clear_cart_constraint, persist_cart_constraints, view_cart_for_user
 from db import get_connection
 from guardrails import (
     check_dish_safety,
@@ -1028,10 +1028,11 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 )
                 msg_rows = cur.fetchall()
 
-        c_allergens = list(conv[6] or [])
+        cart_extra, cart_max_total, cart_max_eta = persist_cart_constraints(current_user.id)
+        c_allergens = merge_effective_allergens(list(conv[6] or []), cart_extra)
         c_diet = conv[7]
-        c_max_total = conv[8]
-        c_max_eta = conv[9]
+        c_max_total = tighten_max_decimal(conv[8], cart_max_total)
+        c_max_eta = tighten_max_int(conv[9], cart_max_eta)
         c_category = conv[10]
         chips = format_constraint_chips(
             max_total=c_max_total,
@@ -1081,6 +1082,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
     ) -> dict[str, Any]:
         conv = _create_or_load_conversation(current_user.id, conversation_id)
         updated = clear_constraint_field(conv, chip_key)
+        cart_extra, cart_max_total, cart_max_eta = clear_cart_constraint(current_user.id, chip_key)
         _update_session_safety_state(
             conv["id"],
             current_user.id,
@@ -1090,19 +1092,24 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             session_max_eta=updated.get("session_max_eta"),
             session_category=updated.get("session_category"),
         )
+        merged_allergens = merge_effective_allergens(
+            list(updated.get("session_allergens") or []), cart_extra
+        )
+        merged_max_total = tighten_max_decimal(updated.get("session_max_total"), cart_max_total)
+        merged_max_eta = tighten_max_int(updated.get("session_max_eta"), cart_max_eta)
         chips = format_constraint_chips(
-            max_total=updated.get("session_max_total"),
-            max_eta=updated.get("session_max_eta"),
-            session_allergens=list(updated.get("session_allergens") or []),
+            max_total=merged_max_total,
+            max_eta=merged_max_eta,
+            session_allergens=merged_allergens,
             session_diet=updated.get("session_diet"),
             category=updated.get("session_category"),
         )
         return {
             "conversation_id": str(conv["id"]),
             "active_constraints": {
-                "max_total": str(updated["session_max_total"]) if updated.get("session_max_total") is not None else None,
-                "max_eta": updated.get("session_max_eta"),
-                "session_allergens": list(updated.get("session_allergens") or []),
+                "max_total": str(merged_max_total) if merged_max_total is not None else None,
+                "max_eta": merged_max_eta,
+                "session_allergens": merged_allergens,
                 "session_diet": updated.get("session_diet"),
                 "category": updated.get("session_category"),
             },
@@ -1212,6 +1219,10 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
         extracted_allergens, extracted_diet = extract_chat_safety_constraints(user_message)
         extracted_max_total, extracted_max_eta = extract_chat_limits(user_message)
         extracted_category = extract_chat_category(user_message)
+        # Also surface any active cart-level constraints (even in a brand-new chat).
+        cart_extra, cart_max_total, cart_max_eta = await _run_db(
+            persist_cart_constraints, current_user.id
+        )
         prior_session_allergens: list[str] = list(conv.get("session_allergens") or [])
         prior_session_diet: str | None = conv.get("session_diet")
         prior_max_total: Decimal | None = conv.get("session_max_total")
@@ -1223,11 +1234,12 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
 
         # Only reset budget/category if user starts a clearly unrelated new request.
         reset_request_scope = is_unrelated_new_request(user_message, prior_category)
-        base_max_total = None if reset_request_scope else prior_max_total
+        base_max_total = None if reset_request_scope else tighten_max_decimal(prior_max_total, cart_max_total)
         base_category = None if reset_request_scope else prior_category
 
         new_session_allergens = merge_effective_allergens(
-            prior_session_allergens, extracted_allergens
+            merge_effective_allergens(prior_session_allergens, cart_extra),
+            extracted_allergens,
         )
         base_diet_for_merge = (
             merge_effective_diet(current_user.diet, prior_session_diet)
@@ -1239,7 +1251,9 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
             merged_effective_diet if merged_effective_diet != current_user.diet else None
         )
         new_session_max_total = tighten_max_decimal(base_max_total, extracted_max_total)
-        new_session_max_eta = tighten_max_int(prior_max_eta, extracted_max_eta)
+        new_session_max_eta = tighten_max_int(
+            tighten_max_int(prior_max_eta, cart_max_eta), extracted_max_eta
+        )
         new_session_category = extracted_category or base_category
         constraints_changed = (
             new_session_allergens != prior_session_allergens
@@ -1281,6 +1295,7 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
         async def _run_turn(
             event_q: asyncio.Queue[tuple[str, Any]],
         ) -> None:
+            nonlocal new_session_max_total, new_session_max_eta
             prior_shown_items = list(init_shown_items)
             pinned_provider = init_pinned_provider
             pinned_model = init_pinned_model

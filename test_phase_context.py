@@ -384,3 +384,88 @@ def test_streaming_model_switch_on_wrong_script_never_leaks_wrong_script_deltas(
         genie._groq_transport = orig_gt
         genie._gemini_transport = orig_gem
         genie.reset_model_cooldowns()
+
+
+@pytest.mark.integration
+def test_fix3_delete_chip_clears_cart_and_new_chat_shows_cart_chips(
+    shared_live_server_url: str,
+) -> None:
+    import json as _j
+    from commerce import persist_cart_constraints
+    from db import get_connection
+
+    base = shared_live_server_url.rstrip("/")
+    uid = None
+    try:
+        with httpx2.Client(timeout=20.0) as c:
+            tok = c.post(
+                f"{base}/api/eval/token",
+                json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 5000},
+            ).json()["token"]
+            hdr = {"Authorization": f"Bearer {tok}"}
+            uid = c.get(f"{base}/api/profile", headers=hdr).json()["id"]
+
+            # Seed cart-level constraints directly (simulating prior chat / MCP call).
+            persist_cart_constraints(
+                uid,
+                exclude_allergens=["peanut"],
+                max_total=Decimal("300.00"),
+                max_eta=35,
+            )
+
+            # Start a brand new conversation via vague chat turn -> must emit cart chips!
+            r_chat = c.post(f"{base}/api/genie/chat", headers=hdr, json={"message": "I am hungry"})
+            assert r_chat.status_code == 200
+            conv_id = None
+            chip_keys: set[str] = set()
+            cur_ev = None
+            for line in r_chat.text.splitlines():
+                if line.startswith("event:"):
+                    cur_ev = line.split(":", 1)[1].strip()
+                elif line.startswith("data:") and cur_ev == "constraints":
+                    pl = _j.loads(line.split(":", 1)[1].strip())
+                    conv_id = pl["conversation_id"]
+                    chip_keys = {ch["key"] for ch in (pl.get("chips") or [])}
+            assert conv_id is not None
+            assert {"max_total", "max_eta", "allergen:peanut"}.issubset(chip_keys), chip_keys
+
+            # GET /conversations/{id} must also include those cart chips.
+            detail = c.get(f"{base}/api/genie/conversations/{conv_id}", headers=hdr).json()
+            assert {"max_total", "max_eta", "allergen:peanut"}.issubset(
+                {ch["key"] for ch in detail.get("chips", [])}
+            )
+
+            # DELETE max_total chip -> clears BOTH conversation and carts.max_total!
+            d1 = c.delete(f"{base}/api/genie/conversations/{conv_id}/constraints/max_total", headers=hdr)
+            assert d1.status_code == 200
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT max_total, max_eta, extra_allergens FROM carts WHERE user_id = %s::uuid",
+                        (uid,),
+                    )
+                    mt, me, ea = cur.fetchone()
+                    assert mt is None
+                    assert me == 35
+                    assert "peanut" in list(ea or [])
+
+            # DELETE allergen:peanut chip -> clears carts.extra_allergens too!
+            d2 = c.delete(f"{base}/api/genie/conversations/{conv_id}/constraints/allergen:peanut", headers=hdr)
+            assert d2.status_code == 200
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT extra_allergens FROM carts WHERE user_id = %s::uuid",
+                        (uid,),
+                    )
+                    assert "peanut" not in list(cur.fetchone()[0] or [])
+    finally:
+        if uid:
+            with get_connection() as conn:
+                with conn.transaction():
+                    with conn.cursor() as cur:
+                        cur.execute("DELETE FROM genie_messages WHERE user_id = %s::uuid", (uid,))
+                        cur.execute("DELETE FROM genie_conversations WHERE user_id = %s::uuid", (uid,))
+                        cur.execute("DELETE FROM carts WHERE user_id = %s::uuid", (uid,))
+                        cur.execute("DELETE FROM tokens WHERE user_id = %s::uuid", (uid,))
+                        cur.execute("DELETE FROM users WHERE id = %s::uuid", (uid,))

@@ -609,6 +609,74 @@ def _guardrail_error(http_status: int, code: str | None, message: str | None) ->
     )
 
 
+def clear_cart_constraint(
+    user_id: UUID | str,
+    chip_key: str,
+) -> tuple[list[str], Decimal | None, int | None]:
+    """Clear a single persisted cart constraint matching a UI chip key.
+
+    Supported keys: 'max_total', 'max_eta', 'allergen:<name>', 'all'.
+    Returns the remaining (extra_allergens, max_total, max_eta) on the cart.
+    """
+    key = (chip_key or "").strip().lower()
+    with get_connection() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, extra_allergens, max_total, max_eta, limits_set_at, updated_at
+                    FROM carts
+                    WHERE user_id = %s::uuid
+                    FOR UPDATE
+                    """,
+                    (str(user_id),),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return [], None, None
+                cid, db_extra, db_max_total, db_max_eta, db_limits_set_at, db_updated_at = row
+                if (db_max_total is not None or db_max_eta is not None) and _is_limit_expired(
+                    db_limits_set_at, db_updated_at
+                ):
+                    db_max_total = None
+                    db_max_eta = None
+                new_extra = list(db_extra or [])
+                new_max_total = db_max_total
+                new_max_eta = db_max_eta
+
+                if key == "max_total":
+                    new_max_total = None
+                elif key == "max_eta":
+                    new_max_eta = None
+                elif key.startswith("allergen:"):
+                    target = key.split(":", 1)[1].strip()
+                    norm_targets = set(merge_effective_allergens([], [target]))
+                    new_extra = [a for a in new_extra if a not in norm_targets]
+                elif key == "all":
+                    new_extra = []
+                    new_max_total = None
+                    new_max_eta = None
+                else:
+                    return merge_effective_allergens(new_extra, []), new_max_total, new_max_eta
+
+                new_limits_set_at = (
+                    db_limits_set_at if (new_max_total is not None or new_max_eta is not None) else None
+                )
+                cur.execute(
+                    """
+                    UPDATE carts
+                    SET extra_allergens = %s,
+                        max_total = %s,
+                        max_eta = %s,
+                        limits_set_at = %s,
+                        updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (new_extra, new_max_total, new_max_eta, new_limits_set_at, cid),
+                )
+                return merge_effective_allergens(new_extra, []), new_max_total, new_max_eta
+
+
 def _build_cart_response(
     conn: psycopg.Connection,
     user: UserProfile,

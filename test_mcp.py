@@ -428,3 +428,53 @@ def test_fix5_mcp_accepts_numeric_max_total_and_acknowledge_total(
                     assert placed["status"] == "PLACED"
 
     asyncio.run(_run())
+
+
+def test_fix6_mcp_default_search_is_compact_and_keeps_total_and_paging(
+    live_server_url: str,
+    created_user_ids: list[str],
+) -> None:
+    token, _ = _mint_eval_user(
+        live_server_url, created_user_ids, diet="nonveg", allergens=[], city="Bengaluru", budget=5000
+    )
+
+    # REST API must remain unchanged (returns > 5 restaurants by default)
+    with httpx2.Client(timeout=30.0) as http_rest:
+        rest_res = http_rest.get(
+            f"{live_server_url}/api/restaurants/search",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert rest_res.status_code == 200
+        rest_data = rest_res.json()
+        assert len(rest_data["restaurants"]) > 5
+
+    async def _run() -> None:
+        async with httpx2.AsyncClient(
+            headers={"Authorization": f"Bearer {token}"}, timeout=30.0
+        ) as http_c:
+            async with streamable_http_client(
+                f"{live_server_url}/mcp", http_client=http_c
+            ) as (read_s, write_s):
+                async with ClientSession(read_s, write_s) as session:
+                    await session.initialize()
+                    raw = await session.call_tool("search_restaurants", {})
+                    data = _parse_tool_json(raw)
+                    serialized = json.dumps(data)
+                    assert len(serialized) < 20000, f"Payload too large: {len(serialized)} chars"
+                    assert len(data["restaurants"]) <= 5
+                    assert data["total"] == rest_data["total"]
+                    for rest in data["restaurants"]:
+                        assert len(rest["matching_dishes"]) <= 5
+                        assert rest["matching_dish_count"] >= len(rest["matching_dishes"])
+
+                    # offset paging still works cleanly
+                    page2 = _parse_tool_json(
+                        await session.call_tool("search_restaurants", {"offset": 5})
+                    )
+                    assert len(page2["restaurants"]) <= 5
+                    assert page2["total"] == data["total"]
+                    ids1 = {r["id"] for r in data["restaurants"]}
+                    ids2 = {r["id"] for r in page2["restaurants"]}
+                    assert ids1.isdisjoint(ids2)
+
+    asyncio.run(_run())

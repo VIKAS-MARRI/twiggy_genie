@@ -243,6 +243,10 @@ def _strip_null_optional_tool_args(body: bytes) -> bytes:
     return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+MCP_DEFAULT_SEARCH_LIMIT = 5
+MCP_MAX_DISHES_PER_RESTAURANT = 5
+
+
 @mcp_server.tool(
     name="search_restaurants",
     description=(
@@ -251,10 +255,12 @@ def _strip_null_optional_tool_args(body: bytes) -> bytes:
         "(plain number without currency symbols, e.g. 300), min_rating (0-5, plain number "
         "without symbols, e.g. 4.2), spice_min/spice_max (0-5), max_eta (minutes), "
         "and exclude_allergens (additional allergens to exclude beyond the user's saved "
-        "profile; unsupported allergens fail closed). Automatically enforces the user's diet, "
-        "allergen exclusions, and IST open hours (including overnight windows). Returns "
-        "matching dish IDs, allergens, and prices. Returns no restaurants with a warning if "
-        "the user has an unsupported allergen (e.g. fish) or unknown diet."
+        "profile; unsupported allergens fail closed). Defaults to 5 restaurants with up to "
+        "5 matching dishes each while preserving total counts and offset paging. "
+        "Automatically enforces the user's diet, allergen exclusions, and IST open hours "
+        "(including overnight windows). Returns matching dish IDs, allergens, and prices. "
+        "Returns no restaurants with a warning if the user has an unsupported allergen "
+        "(e.g. fish) or unknown diet."
     ),
 )
 async def search_restaurants(
@@ -274,12 +280,12 @@ async def search_restaurants(
     max_eta: StrictInt | None = None,
     exclude_allergens: list[str] | None = None,
     include_closed: bool = False,
-    limit: StrictInt = 50,
+    limit: StrictInt = MCP_DEFAULT_SEARCH_LIMIT,
     offset: StrictInt = 0,
 ) -> SearchResponse:
     user = _get_current_user()
     now: datetime = _clock_provider()
-    return await anyio.to_thread.run_sync(
+    res: SearchResponse = await anyio.to_thread.run_sync(
         lambda: _run_tool_sync(
             search_restaurants_for_user,
             user,
@@ -298,6 +304,14 @@ async def search_restaurants(
             offset=offset,
         )
     )
+    # Keep MCP payloads compact while preserving total counts and matching_dish_count.
+    trimmed = [
+        rest.model_copy(
+            update={"matching_dishes": rest.matching_dishes[:MCP_MAX_DISHES_PER_RESTAURANT]}
+        )
+        for rest in res.restaurants
+    ]
+    return res.model_copy(update={"restaurants": trimmed})
 
 
 @mcp_server.tool(

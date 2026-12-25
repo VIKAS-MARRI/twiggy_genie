@@ -951,6 +951,179 @@ class ConversationDetail(BaseModel):
     messages: list[ConversationMessageItem]
 
 
+def _build_timeout_done_payload(conversation_id: str, total_ms: int) -> dict[str, Any]:
+    return {
+        "conversation_id": conversation_id,
+        "model": "none",
+        "provider": "none",
+        "llm_calls": 0,
+        "latency_ms": total_ms,
+        "tool_calls_count": 0,
+        "prompt_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "pending_confirmation": False,
+        "pending_ack_required": False,
+        "order_placed": False,
+        "timed_out": True,
+    }
+
+
+async def _timeout_only_sse_stream(
+    conversation_id: str, total_ms: int
+) -> AsyncIterator[dict[str, str]]:
+    yield _sse_event("error", {"message": CHAT_TURN_TIMEOUT_MESSAGE})
+    yield _sse_event("done", _build_timeout_done_payload(conversation_id, total_ms))
+
+
+def _resolve_turn_constraints(
+    user_message: str,
+    current_user: UserProfile,
+    conv: dict[str, Any],
+    cart_extra: list[str],
+    cart_max_total: Decimal | None,
+    cart_max_eta: int | None,
+) -> dict[str, Any]:
+    """Deterministically merge chat-stated, conversation, and cart constraints."""
+    extracted_allergens, extracted_diet = extract_chat_safety_constraints(user_message)
+    extracted_max_total, extracted_max_eta = extract_chat_limits(user_message)
+    extracted_category = extract_chat_category(user_message)
+
+    prior_session_allergens: list[str] = list(conv.get("session_allergens") or [])
+    prior_session_diet: str | None = conv.get("session_diet")
+    prior_max_total: Decimal | None = conv.get("session_max_total")
+    prior_max_eta: int | None = conv.get("session_max_eta")
+    prior_category: str | None = conv.get("session_category")
+
+    reset_request_scope = is_unrelated_new_request(user_message, prior_category)
+    base_max_total = (
+        None if reset_request_scope else tighten_max_decimal(prior_max_total, cart_max_total)
+    )
+    base_category = None if reset_request_scope else prior_category
+
+    new_session_allergens = merge_effective_allergens(
+        merge_effective_allergens(prior_session_allergens, cart_extra),
+        extracted_allergens,
+    )
+    base_diet_for_merge = (
+        merge_effective_diet(current_user.diet, prior_session_diet)
+        if prior_session_diet
+        else current_user.diet
+    )
+    merged_effective_diet = merge_effective_diet(base_diet_for_merge, extracted_diet)
+    new_session_diet: str | None = (
+        merged_effective_diet if merged_effective_diet != current_user.diet else None
+    )
+    new_session_max_total = tighten_max_decimal(base_max_total, extracted_max_total)
+    new_session_max_eta = tighten_max_int(
+        tighten_max_int(prior_max_eta, cart_max_eta), extracted_max_eta
+    )
+    new_session_category = extracted_category or base_category
+    constraints_changed = (
+        new_session_allergens != prior_session_allergens
+        or new_session_diet != prior_session_diet
+        or new_session_max_total != prior_max_total
+        or new_session_max_eta != prior_max_eta
+        or new_session_category != prior_category
+    )
+    constraint_chips = format_constraint_chips(
+        max_total=new_session_max_total,
+        max_eta=new_session_max_eta,
+        session_allergens=new_session_allergens,
+        session_diet=new_session_diet,
+        category=new_session_category,
+    )
+    active_constraints_block = build_active_constraints_block(
+        max_total=new_session_max_total,
+        max_eta=new_session_max_eta,
+        session_allergens=new_session_allergens,
+        session_diet=new_session_diet,
+        category=new_session_category,
+    )
+    effective_allergens = merge_effective_allergens(
+        current_user.allergens, new_session_allergens
+    )
+    stricter_veg_filter: str | None = (
+        merged_effective_diet
+        if merged_effective_diet != current_user.diet
+        and merged_effective_diet in ("veg", "jain", "eggetarian")
+        else None
+    )
+    return {
+        "session_allergens": new_session_allergens,
+        "session_diet": new_session_diet,
+        "session_max_total": new_session_max_total,
+        "session_max_eta": new_session_max_eta,
+        "session_category": new_session_category,
+        "constraints_changed": constraints_changed,
+        "constraint_chips": constraint_chips,
+        "active_constraints_block": active_constraints_block,
+        "effective_allergens": effective_allergens,
+        "merged_effective_diet": merged_effective_diet,
+        "stricter_veg_filter": stricter_veg_filter,
+    }
+
+
+async def _pump_turn_sse_events(
+    run_turn_fn: Callable[[asyncio.Queue[tuple[str, Any]]], Awaitable[None]],
+    *,
+    conv_id: UUID,
+    deadline_mono: float,
+    turn_start: float,
+    phase_timings: dict[str, int],
+    log_phase_timings: Callable[[UUID | str | None, str, int, dict[str, int]], None],
+) -> AsyncIterator[dict[str, str]]:
+    """Run turn worker under a hard monotonic deadline and yield SSE events."""
+    event_q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+    async def _runner() -> None:
+        try:
+            await run_turn_fn(event_q)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            await event_q.put(("crash", exc))
+        finally:
+            await event_q.put(("end", None))
+
+    worker = asyncio.create_task(_runner())
+    try:
+        while True:
+            remaining = deadline_mono - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError()
+            kind, item = await asyncio.wait_for(event_q.get(), timeout=remaining)
+            if kind == "event":
+                yield item
+            elif kind == "end":
+                break
+            elif kind == "crash":
+                raise item
+    except asyncio.TimeoutError:
+        if not worker.done():
+            worker.cancel()
+            try:
+                await asyncio.wait_for(worker, timeout=1.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+        total_ms = int((time.perf_counter() - turn_start) * 1000)
+        logger.warning(
+            "genie_turn_timeout conv_id=%s elapsed_ms=%d",
+            conv_id,
+            total_ms,
+        )
+        log_phase_timings(conv_id, "timeout", total_ms, phase_timings)
+        yield _sse_event("error", {"message": CHAT_TURN_TIMEOUT_MESSAGE})
+        yield _sse_event("done", _build_timeout_done_payload(str(conv_id), total_ms))
+    finally:
+        if not worker.done():
+            worker.cancel()
+            try:
+                await asyncio.wait_for(worker, timeout=0.5)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+
+
 def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
     router = APIRouter(prefix="/api/genie", tags=["genie"])
 
@@ -1184,113 +1357,42 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 total_ms,
             )
             _log_phase_timings(payload.conversation_id, "timeout", total_ms, phase_timings)
-
-            async def _timeout_only_stream() -> AsyncIterator[dict[str, str]]:
-                yield _sse_event("error", {"message": CHAT_TURN_TIMEOUT_MESSAGE})
-                yield _sse_event(
-                    "done",
-                    {
-                        "conversation_id": payload.conversation_id or "",
-                        "model": "none",
-                        "provider": "none",
-                        "llm_calls": 0,
-                        "latency_ms": total_ms,
-                        "tool_calls_count": 0,
-                        "prompt_tokens": 0,
-                        "output_tokens": 0,
-                        "total_tokens": 0,
-                        "pending_confirmation": False,
-                        "pending_ack_required": False,
-                        "order_placed": False,
-                        "timed_out": True,
-                    },
-                )
-
             return EventSourceResponse(
-                _timeout_only_stream(),
+                _timeout_only_sse_stream(payload.conversation_id or "", total_ms),
                 ping=SSE_KEEPALIVE_SECONDS,
                 headers=sse_headers,
             )
 
         conv_id: UUID = conv["id"]
 
-        # Extract chat-stated safety constraints, limits & category deterministically
-        # and persist merged tighten-only session state BEFORE calling the LLM.
-        extracted_allergens, extracted_diet = extract_chat_safety_constraints(user_message)
-        extracted_max_total, extracted_max_eta = extract_chat_limits(user_message)
-        extracted_category = extract_chat_category(user_message)
-        # Also surface any active cart-level constraints (even in a brand-new chat).
+        # Surface active cart-level constraints even in a brand-new chat.
         cart_extra, cart_max_total, cart_max_eta = await _run_db(
             persist_cart_constraints, current_user.id
         )
-        prior_session_allergens: list[str] = list(conv.get("session_allergens") or [])
-        prior_session_diet: str | None = conv.get("session_diet")
-        prior_max_total: Decimal | None = conv.get("session_max_total")
-        prior_max_eta: int | None = conv.get("session_max_eta")
-        prior_category: str | None = conv.get("session_category")
+        tc = _resolve_turn_constraints(
+            user_message, current_user, conv, cart_extra, cart_max_total, cart_max_eta
+        )
         init_shown_items: list[dict[str, Any]] = list(conv.get("last_shown_items") or [])
         init_pinned_provider: str | None = conv.get("pinned_provider")
         init_pinned_model: str | None = conv.get("pinned_model")
 
-        # Only reset budget/category if user starts a clearly unrelated new request.
-        reset_request_scope = is_unrelated_new_request(user_message, prior_category)
-        base_max_total = None if reset_request_scope else tighten_max_decimal(prior_max_total, cart_max_total)
-        base_category = None if reset_request_scope else prior_category
-
-        new_session_allergens = merge_effective_allergens(
-            merge_effective_allergens(prior_session_allergens, cart_extra),
-            extracted_allergens,
-        )
-        base_diet_for_merge = (
-            merge_effective_diet(current_user.diet, prior_session_diet)
-            if prior_session_diet
-            else current_user.diet
-        )
-        merged_effective_diet = merge_effective_diet(base_diet_for_merge, extracted_diet)
-        new_session_diet: str | None = (
-            merged_effective_diet if merged_effective_diet != current_user.diet else None
-        )
-        new_session_max_total = tighten_max_decimal(base_max_total, extracted_max_total)
-        new_session_max_eta = tighten_max_int(
-            tighten_max_int(prior_max_eta, cart_max_eta), extracted_max_eta
-        )
-        new_session_category = extracted_category or base_category
-        constraints_changed = (
-            new_session_allergens != prior_session_allergens
-            or new_session_diet != prior_session_diet
-            or new_session_max_total != prior_max_total
-            or new_session_max_eta != prior_max_eta
-            or new_session_category != prior_category
-        )
-        constraint_chips = format_constraint_chips(
-            max_total=new_session_max_total,
-            max_eta=new_session_max_eta,
-            session_allergens=new_session_allergens,
-            session_diet=new_session_diet,
-            category=new_session_category,
-        )
-        active_constraints_block = build_active_constraints_block(
-            max_total=new_session_max_total,
-            max_eta=new_session_max_eta,
-            session_allergens=new_session_allergens,
-            session_diet=new_session_diet,
-            category=new_session_category,
-        )
+        new_session_allergens: list[str] = tc["session_allergens"]
+        new_session_diet: str | None = tc["session_diet"]
+        new_session_max_total: Decimal | None = tc["session_max_total"]
+        new_session_max_eta: int | None = tc["session_max_eta"]
+        new_session_category: str | None = tc["session_category"]
+        constraints_changed: bool = tc["constraints_changed"]
+        constraint_chips: list[dict[str, str]] = tc["constraint_chips"]
+        active_constraints_block: str = tc["active_constraints_block"]
+        effective_allergens: list[str] = tc["effective_allergens"]
+        merged_effective_diet: str = tc["merged_effective_diet"]
+        stricter_veg_filter: str | None = tc["stricter_veg_filter"]
         init_preferred_target: ModelTarget | None = (
             ModelTarget(provider=init_pinned_provider, model=init_pinned_model)
             if init_pinned_provider and init_pinned_model
             else None
         )
-        effective_allergens = merge_effective_allergens(
-            current_user.allergens, new_session_allergens
-        )
         user_is_hinglish = is_hinglish_message(user_message)
-        stricter_veg_filter: str | None = (
-            merged_effective_diet
-            if merged_effective_diet != current_user.diet
-            and merged_effective_diet in ("veg", "jain", "eggetarian")
-            else None
-        )
 
         async def _run_turn(
             event_q: asyncio.Queue[tuple[str, Any]],
@@ -2417,75 +2519,15 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                 },
             )
 
-        async def event_generator() -> AsyncIterator[dict[str, str]]:
-            event_q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
-
-            async def _runner() -> None:
-                try:
-                    await _run_turn(event_q)
-                except asyncio.CancelledError:
-                    raise
-                except BaseException as exc:
-                    await event_q.put(("crash", exc))
-                finally:
-                    await event_q.put(("end", None))
-
-            worker = asyncio.create_task(_runner())
-            try:
-                while True:
-                    remaining = deadline_mono - time.monotonic()
-                    if remaining <= 0:
-                        raise asyncio.TimeoutError()
-                    kind, item = await asyncio.wait_for(event_q.get(), timeout=remaining)
-                    if kind == "event":
-                        yield item
-                    elif kind == "end":
-                        break
-                    elif kind == "crash":
-                        raise item
-            except asyncio.TimeoutError:
-                if not worker.done():
-                    worker.cancel()
-                    try:
-                        await asyncio.wait_for(worker, timeout=1.0)
-                    except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
-                        pass
-                total_ms = int((time.perf_counter() - turn_start) * 1000)
-                logger.warning(
-                    "genie_turn_timeout conv_id=%s elapsed_ms=%d",
-                    conv_id,
-                    total_ms,
-                )
-                _log_phase_timings(conv_id, "timeout", total_ms, phase_timings)
-                yield _sse_event("error", {"message": CHAT_TURN_TIMEOUT_MESSAGE})
-                yield _sse_event(
-                    "done",
-                    {
-                        "conversation_id": str(conv_id),
-                        "model": "none",
-                        "provider": "none",
-                        "llm_calls": 0,
-                        "latency_ms": total_ms,
-                        "tool_calls_count": 0,
-                        "prompt_tokens": 0,
-                        "output_tokens": 0,
-                        "total_tokens": 0,
-                        "pending_confirmation": False,
-                        "pending_ack_required": False,
-                        "order_placed": False,
-                        "timed_out": True,
-                    },
-                )
-            finally:
-                if not worker.done():
-                    worker.cancel()
-                    try:
-                        await asyncio.wait_for(worker, timeout=0.5)
-                    except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
-                        pass
-
         return EventSourceResponse(
-            event_generator(),
+            _pump_turn_sse_events(
+                _run_turn,
+                conv_id=conv_id,
+                deadline_mono=deadline_mono,
+                turn_start=turn_start,
+                phase_timings=phase_timings,
+                log_phase_timings=_log_phase_timings,
+            ),
             ping=SSE_KEEPALIVE_SECONDS,
             headers=sse_headers,
         )

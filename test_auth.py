@@ -403,3 +403,59 @@ def test_eval_token_rate_limit(monkeypatch, created_user_ids: list[str]) -> None
         assert "retry-after" in {k.lower() for k in r3.headers}
     finally:
         main._reset_eval_rate_limiter()
+
+
+def test_fix8_rate_limit_ignores_spoofed_leftmost_x_forwarded_for(monkeypatch) -> None:
+    from types import SimpleNamespace
+    import main
+
+    monkeypatch.setenv("EVAL_TOKEN_RATE_LIMIT_PER_MIN", "2")
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.delenv("TRUSTED_PROXY_COUNT", raising=False)
+    main._reset_eval_rate_limiter()
+
+    def _fake_req(headers: dict[str, str], host: str = "10.0.0.1"):
+        return SimpleNamespace(headers=headers, client=SimpleNamespace(host=host))
+
+    try:
+        # Attacker spoofs different leftmost X-Forwarded-For values; proxy appends real IP rightmost.
+        ip1 = main._extract_client_ip(_fake_req({"x-forwarded-for": "1.1.1.1, 203.0.113.42"}))
+        ip2 = main._extract_client_ip(_fake_req({"x-forwarded-for": "9.9.9.9, 203.0.113.42"}))
+        assert ip1 == "203.0.113.42"
+        assert ip2 == "203.0.113.42"
+
+        # Rate limiter must share one bucket and return 429 on 3rd attempt despite spoofed prefix.
+        main._check_eval_token_rate_limit(ip1)
+        main._check_eval_token_rate_limit(ip2)
+        with pytest.raises(Exception) as exc_info:
+            main._check_eval_token_rate_limit(
+                main._extract_client_ip(_fake_req({"x-forwarded-for": "8.8.8.8, 203.0.113.42"}))
+            )
+        assert getattr(exc_info.value, "status_code", None) == 429
+
+        # On Render (RENDER=true), prefer True-Client-IP / CF-Connecting-IP set by Render's Cloudflare edge.
+        monkeypatch.setenv("RENDER", "true")
+        assert (
+            main._extract_client_ip(
+                _fake_req(
+                    {
+                        "x-forwarded-for": "1.1.1.1, 10.0.0.2",
+                        "true-client-ip": "198.51.100.7",
+                    }
+                )
+            )
+            == "198.51.100.7"
+        )
+        assert (
+            main._extract_client_ip(
+                _fake_req(
+                    {
+                        "x-forwarded-for": "1.1.1.1, 10.0.0.2",
+                        "cf-connecting-ip": "198.51.100.8",
+                    }
+                )
+            )
+            == "198.51.100.8"
+        )
+    finally:
+        main._reset_eval_rate_limiter()

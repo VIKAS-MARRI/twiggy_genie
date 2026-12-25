@@ -187,9 +187,34 @@ def _check_sliding_rate_limit(
 
 
 def _extract_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
+    """Extract client IP without trusting spoofable leftmost X-Forwarded-For entries.
+
+    - On Render (RENDER=true, or TRUST_RENDER_PROXY_HEADERS=true), Render's Cloudflare
+      edge sets True-Client-IP / CF-Connecting-IP for public traffic.
+    - Otherwise, take the rightmost proxy-appended X-Forwarded-For hop controlled by
+      TRUSTED_PROXY_COUNT (default 1), never the client-supplied leftmost value.
+    """
+    headers = request.headers
+    trust_render = (
+        os.getenv("RENDER", "").strip().lower() in {"1", "true", "yes", "on"}
+        or os.getenv("TRUST_RENDER_PROXY_HEADERS", "").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    if trust_render:
+        for hdr in ("true-client-ip", "cf-connecting-ip"):
+            val = headers.get(hdr)
+            if val and val.strip():
+                return val.strip()
+
+    forwarded = headers.get("x-forwarded-for")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if parts:
+            raw_hops = os.getenv("TRUSTED_PROXY_COUNT", "1")
+            try:
+                hops = max(1, int(raw_hops))
+            except ValueError:
+                hops = 1
+            return parts[-hops] if len(parts) >= hops else parts[-1]
     return request.client.host if request.client else "unknown"
 
 

@@ -556,6 +556,9 @@ def register_group_order_routes(get_current_user_dep: Any) -> APIRouter:
                         """
                         UPDATE carts
                         SET restaurant_id = NULL,
+                            max_total = NULL,
+                            max_eta = NULL,
+                            limits_set_at = NULL,
                             version = version + 1,
                             updated_at = now()
                         WHERE user_id = %s

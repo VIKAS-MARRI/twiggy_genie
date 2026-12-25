@@ -476,7 +476,16 @@ def ext_clear_cart() -> dict[str, Any]:
                         (u.id,),
                     )
                     cur.execute(
-                        "UPDATE carts SET restaurant_id = NULL, version = version + 1, updated_at = now() WHERE user_id = %s",
+                        """
+                        UPDATE carts
+                        SET restaurant_id = NULL,
+                            max_total = NULL,
+                            max_eta = NULL,
+                            limits_set_at = NULL,
+                            version = version + 1,
+                            updated_at = now()
+                        WHERE user_id = %s
+                        """,
                         (u.id,),
                     )
         return _to_json_dict(view_cart_for_user(u, now=get_now()))
@@ -844,7 +853,16 @@ def place_order_from_quote(
                 cur.execute("UPDATE mcp_order_quotes SET consumed_at = now() WHERE token_hash = %s", (digest,))
                 cur.execute("DELETE FROM cart_items WHERE cart_id = %s", (cart_id,))
                 cur.execute(
-                    "UPDATE carts SET restaurant_id = NULL, version = version + 1, updated_at = now() WHERE id = %s",
+                    """
+                    UPDATE carts
+                    SET restaurant_id = NULL,
+                        max_total = NULL,
+                        max_eta = NULL,
+                        limits_set_at = NULL,
+                        version = version + 1,
+                        updated_at = now()
+                    WHERE id = %s
+                    """,
                     (cart_id,),
                 )
     return {

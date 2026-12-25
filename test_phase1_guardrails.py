@@ -528,6 +528,118 @@ def test_fix1_unknown_exclude_allergen_blocks_request_but_not_saved_on_cart(
 
 
 @pytest.mark.integration
+def test_fix2_limits_clear_on_order_and_empty_and_expire_after_30_min(
+    shared_live_server_url: str, p1_user_ids: list[str]
+) -> None:
+    url = shared_live_server_url
+    orig_clock = mcp_server._clock_provider
+    mcp_server._clock_provider = lambda: datetime(2026, 12, 22, 13, 0, tzinfo=IST)
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT d.id, d.price FROM dishes d
+                    JOIN restaurants r ON r.id = d.restaurant_id
+                    WHERE r.city = 'Bengaluru' AND r.open_hours = '10:00-23:00'
+                      AND r.is_open = TRUE AND d.is_available = TRUE
+                      AND d.veg_type = 'veg' AND d.allergen_status = 'known'
+                      AND cardinality(d.allergens) = 0 AND d.price <= 280
+                    ORDER BY d.price ASC, d.id ASC LIMIT 1
+                    """
+                )
+                cheap_dish, cheap_price = cur.fetchone()
+                cur.execute(
+                    """
+                    SELECT d.id, d.price FROM dishes d
+                    JOIN restaurants r ON r.id = d.restaurant_id
+                    WHERE r.city = 'Bengaluru' AND r.open_hours = '10:00-23:00'
+                      AND r.is_open = TRUE AND d.is_available = TRUE
+                      AND d.veg_type = 'veg' AND d.allergen_status = 'known'
+                      AND cardinality(d.allergens) = 0 AND d.price > 300
+                    ORDER BY d.price ASC, d.id ASC LIMIT 1
+                    """
+                )
+                expensive_dish, _exp_price = cur.fetchone()
+
+        tok, uid = _mint_p1_user(url, p1_user_ids, diet="veg", allergens=[], budget=5000)
+
+        # 1. Order cheap dish with max_total=300 and real allergen peanut
+        assert not asyncio.run(
+            _p1_mcp_call(
+                url,
+                tok,
+                "add_to_cart",
+                {"dish_id": cheap_dish, "quantity": 1, "max_total": "300.00", "max_eta": 50, "exclude_allergens": ["peanut"]},
+            )
+        ).is_error
+        prev = asyncio.run(_p1_mcp_call(url, tok, "preview_order", {}))
+        assert not prev.is_error, prev.content
+        cid = prev.structured_content["confirmation_id"]
+        placed = asyncio.run(_p1_mcp_call(url, tok, "place_order", {"confirmation_id": cid}))
+        assert not placed.is_error, placed.content
+
+        # After order: limits MUST be cleared, real allergen peanut MUST remain saved!
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT extra_allergens, max_total, max_eta, limits_set_at FROM carts WHERE user_id = %s::uuid",
+                    (uid,),
+                )
+                ea, mt, me, lsa = cur.fetchone()
+                assert "peanut" in list(ea or [])
+                assert mt is None and me is None and lsa is None
+
+        # Adding dish > 300 and previewing MUST now succeed!
+        r_exp = asyncio.run(_p1_mcp_call(url, tok, "add_to_cart", {"dish_id": expensive_dish, "quantity": 1}))
+        assert not r_exp.is_error, r_exp.content
+        prev_exp = asyncio.run(_p1_mcp_call(url, tok, "preview_order", {}))
+        assert not prev_exp.is_error, prev_exp.content
+
+        # 2. Emptying cart clears max_total/max_eta/limits_set_at
+        assert not asyncio.run(
+            _p1_mcp_call(url, tok, "add_to_cart", {"dish_id": expensive_dish, "quantity": 1, "max_total": "900.00"})
+        ).is_error
+        assert not asyncio.run(
+            _p1_mcp_call(url, tok, "add_to_cart", {"dish_id": expensive_dish, "quantity": 0})
+        ).is_error
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT max_total, max_eta, limits_set_at FROM carts WHERE user_id = %s::uuid",
+                    (uid,),
+                )
+                mt2, me2, lsa2 = cur.fetchone()
+                assert mt2 is None and me2 is None and lsa2 is None
+
+        # 3. Unused limits expire after 30 minutes
+        assert not asyncio.run(
+            _p1_mcp_call(url, tok, "add_to_cart", {"dish_id": cheap_dish, "quantity": 1, "max_total": "300.00", "max_eta": 45})
+        ).is_error
+        with get_connection() as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE carts SET limits_set_at = now() - interval '31 minutes' WHERE user_id = %s::uuid",
+                        (uid,),
+                    )
+        # Re-read via view_cart -> expired limits cleared, expensive dish allowed!
+        vc = asyncio.run(_p1_mcp_call(url, tok, "view_cart", {}))
+        assert not vc.is_error
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT extra_allergens, max_total, max_eta, limits_set_at FROM carts WHERE user_id = %s::uuid",
+                    (uid,),
+                )
+                ea3, mt3, me3, lsa3 = cur.fetchone()
+                assert "peanut" in list(ea3 or [])
+                assert mt3 is None and me3 is None and lsa3 is None
+    finally:
+        mcp_server._clock_provider = orig_clock
+
+
+@pytest.mark.integration
 def test_cart_persists_max_total_and_max_eta_and_enforces_at_preview_and_place(
     shared_live_server_url: str, p1_user_ids: list[str]
 ) -> None:

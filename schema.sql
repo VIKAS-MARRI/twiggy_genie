@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS carts (
     extra_allergens  TEXT[] NOT NULL DEFAULT '{}',
     max_total        NUMERIC(10, 2) CHECK (max_total IS NULL OR max_total > 0),
     max_eta          SMALLINT CHECK (max_eta IS NULL OR max_eta > 0),
+    limits_set_at    TIMESTAMPTZ,
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT carts_id_restaurant_unique UNIQUE (id, restaurant_id)
 );

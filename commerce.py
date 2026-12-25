@@ -219,10 +219,13 @@ def _normalize_cuisine_filter(raw: str | None) -> str | None:
     return raw.strip()
 
 
+CART_LIMIT_TTL_MINUTES = 30
+
 CART_CONSTRAINT_MIGRATION_SQL = """
 ALTER TABLE carts ADD COLUMN IF NOT EXISTS extra_allergens TEXT[] NOT NULL DEFAULT '{}';
 ALTER TABLE carts ADD COLUMN IF NOT EXISTS max_total NUMERIC(10, 2);
 ALTER TABLE carts ADD COLUMN IF NOT EXISTS max_eta SMALLINT;
+ALTER TABLE carts ADD COLUMN IF NOT EXISTS limits_set_at TIMESTAMPTZ;
 """
 
 
@@ -258,6 +261,17 @@ def _validate_max_eta(v: Any) -> int | None:
     return v
 
 
+def _is_limit_expired(limits_set_at: datetime | None, updated_at: datetime | None) -> bool:
+    """Return True when persisted cart budget/ETA limits are older than CART_LIMIT_TTL_MINUTES."""
+    from datetime import timedelta, timezone
+
+    anchor = limits_set_at if limits_set_at is not None else updated_at
+    if anchor is None:
+        return True
+    anchor_utc = anchor if anchor.tzinfo else anchor.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - anchor_utc) >= timedelta(minutes=CART_LIMIT_TTL_MINUTES)
+
+
 def persist_cart_constraints(
     user_id: UUID,
     *,
@@ -270,6 +284,7 @@ def persist_cart_constraints(
     Because this commits independently of downstream item checks, a safety
     tightening (e.g. excluding 'peanut' or lowering max_total) sticks even if
     an accompanying add_to_cart / preview_order / place_order is rejected.
+    Unused max_total/max_eta expire after CART_LIMIT_TTL_MINUTES (30 min).
     """
     norm_req_allergens = merge_effective_allergens([], exclude_allergens)
     persistable_req_allergens = [a for a in norm_req_allergens if a in PERSISTABLE_ALLERGENS]
@@ -288,35 +303,64 @@ def persist_cart_constraints(
                     )
                     cur.execute(
                         """
-                        SELECT id, extra_allergens, max_total, max_eta
+                        SELECT id, extra_allergens, max_total, max_eta, limits_set_at, updated_at
                         FROM carts
                         WHERE user_id = %s
                         FOR UPDATE
                         """,
                         (user_id,),
                     )
-                    cart_id, db_extra, db_max_total, db_max_eta = cur.fetchone()
+                    cart_id, db_extra, db_max_total, db_max_eta, db_limits_set_at, db_updated_at = cur.fetchone()
+                    expired = (db_max_total is not None or db_max_eta is not None) and _is_limit_expired(
+                        db_limits_set_at, db_updated_at
+                    )
+                    active_db_max_total = None if expired else db_max_total
+                    active_db_max_eta = None if expired else db_max_eta
                     new_extra = merge_effective_allergens(
                         list(db_extra or []), persistable_req_allergens
                     )
-                    new_max_total = tighten_max_decimal(db_max_total, max_total)
-                    new_max_eta = tighten_max_int(db_max_eta, max_eta)
-                    if (
-                        new_extra != sorted(list(db_extra or []))
+                    new_max_total = tighten_max_decimal(active_db_max_total, max_total)
+                    new_max_eta = tighten_max_int(active_db_max_eta, max_eta)
+                    limits_changed = (
+                        expired
                         or new_max_total != db_max_total
                         or new_max_eta != db_max_eta
-                    ):
-                        cur.execute(
-                            """
-                            UPDATE carts
-                            SET extra_allergens = %s,
-                                max_total = %s,
-                                max_eta = %s,
-                                updated_at = now()
-                            WHERE id = %s
-                            """,
-                            (new_extra, new_max_total, new_max_eta, cart_id),
-                        )
+                        or (max_total is not None)
+                        or (max_eta is not None)
+                    )
+                    if new_extra != sorted(list(db_extra or [])) or limits_changed:
+                        if new_max_total is None and new_max_eta is None:
+                            cur.execute(
+                                """
+                                UPDATE carts
+                                SET extra_allergens = %s,
+                                    max_total = NULL,
+                                    max_eta = NULL,
+                                    limits_set_at = NULL,
+                                    updated_at = now()
+                                WHERE id = %s
+                                """,
+                                (new_extra, cart_id),
+                            )
+                        else:
+                            cur.execute(
+                                """
+                                UPDATE carts
+                                SET extra_allergens = %s,
+                                    max_total = %s,
+                                    max_eta = %s,
+                                    limits_set_at = CASE WHEN %s THEN now() ELSE limits_set_at END,
+                                    updated_at = now()
+                                WHERE id = %s
+                                """,
+                                (
+                                    new_extra,
+                                    new_max_total,
+                                    new_max_eta,
+                                    bool(max_total is not None or max_eta is not None or db_limits_set_at is None or expired),
+                                    cart_id,
+                                ),
+                            )
                     # Return merged DB + request allergens so unknown values (e.g. 'kiwi')
                     # still fail closed for THIS request without polluting carts.extra_allergens.
                     return (
@@ -327,7 +371,7 @@ def persist_cart_constraints(
 
                 cur.execute(
                     """
-                    SELECT extra_allergens, max_total, max_eta
+                    SELECT id, extra_allergens, max_total, max_eta, limits_set_at, updated_at
                     FROM carts
                     WHERE user_id = %s
                     """,
@@ -336,10 +380,27 @@ def persist_cart_constraints(
                 row = cur.fetchone()
                 if row is None:
                     return norm_req_allergens, None, None
+                cid, db_extra, db_max_total, db_max_eta, db_limits_set_at, db_updated_at = row
+                if (db_max_total is not None or db_max_eta is not None) and _is_limit_expired(
+                    db_limits_set_at, db_updated_at
+                ):
+                    cur.execute(
+                        """
+                        UPDATE carts
+                        SET max_total = NULL,
+                            max_eta = NULL,
+                            limits_set_at = NULL,
+                            updated_at = now()
+                        WHERE id = %s
+                        """,
+                        (cid,),
+                    )
+                    db_max_total = None
+                    db_max_eta = None
                 return (
-                    merge_effective_allergens(list(row[0] or []), norm_req_allergens),
-                    row[1],
-                    row[2],
+                    merge_effective_allergens(list(db_extra or []), norm_req_allergens),
+                    db_max_total,
+                    db_max_eta,
                 )
 
 
@@ -1322,13 +1383,13 @@ def view_cart_for_user(
             "invalid_max_eta",
             str(exc),
         ) from exc
-    if exclude_allergens or max_total_dec is not None or max_eta_val is not None:
-        persist_cart_constraints(
-            current_user.id,
-            exclude_allergens=exclude_allergens,
-            max_total=max_total_dec,
-            max_eta=max_eta_val,
-        )
+    # Always read via persist_cart_constraints so expired limits (>30 min) are cleared.
+    persist_cart_constraints(
+        current_user.id,
+        exclude_allergens=exclude_allergens,
+        max_total=max_total_dec,
+        max_eta=max_eta_val,
+    )
     with get_connection() as conn:
         return _build_cart_response(
             conn,
@@ -1612,6 +1673,9 @@ def remove_cart_item_for_user(
                         """
                         UPDATE carts
                         SET restaurant_id = NULL,
+                            max_total = NULL,
+                            max_eta = NULL,
+                            limits_set_at = NULL,
                             version = version + 1,
                             updated_at = now()
                         WHERE id = %s

@@ -963,6 +963,9 @@ def place_order_for_user(
                         """
                         UPDATE carts
                         SET restaurant_id = NULL,
+                            max_total = NULL,
+                            max_eta = NULL,
+                            limits_set_at = NULL,
                             version = version + 1,
                             updated_at = %s
                         WHERE id = %s

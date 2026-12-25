@@ -1656,6 +1656,21 @@ def register_genie_routes(get_current_user_dep: Any) -> APIRouter:
                                             await _emit("cart", cart_data)
                                         else:
                                             order_placed = True
+                                            # Clear transient budget/ETA limits on the conversation after order placement;
+                                            # keep real allergens and diet intact.
+                                            new_session_max_total = None
+                                            new_session_max_eta = None
+                                            await _run_db(
+                                                lambda: _update_session_safety_state(
+                                                    conv_id,
+                                                    current_user.id,
+                                                    session_allergens=new_session_allergens,
+                                                    session_diet=new_session_diet,
+                                                    session_max_total=None,
+                                                    session_max_eta=None,
+                                                    session_category=new_session_category,
+                                                )
+                                            )
                                             msg = (
                                                 f"Order placed! Order ID: {place_data['id']} | "
                                                 f"Status: {place_data['status']} | "

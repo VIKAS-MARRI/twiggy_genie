@@ -181,6 +181,17 @@ def test_tighten_max_limit_never_loosens() -> None:
         ("₹400 ke andar, 20 min ke andar", Decimal("400.00"), 20),
         ("make it two", None, None),
         ("order 10 masala dosas", None, None),
+        # FIX 4: Ignore km/items/people and bare values < 20
+        ("within 5 km", None, None),
+        ("within 50 km", None, None),
+        ("max 3", None, None),
+        ("max 3 items", None, None),
+        ("for at most 4 people", None, None),
+        ("under 25 items", None, None),
+        ("within 30 people", None, None),
+        ("under 19", None, None),
+        ("under 300", Decimal("300.00"), None),
+        ("under Rs 300", Decimal("300.00"), None),
     ],
 )
 def test_extract_chat_limits(

@@ -265,17 +265,21 @@ _ETA_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.I,
     ),
 )
+_NON_PRICE_UNIT_AFTER_RE = re.compile(
+    r"^\s*(?:kms?|kilomet(?:er|re)s?|items?|people|persons?|guests?|pax|mins?|minutes?)\b",
+    re.I,
+)
 _PRICE_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(?:under|below|max(?:imum)?|at\s+most|less\s+than|with\s*in|budget(?:\s+of)?)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\b",
+        r"\b(?:under|below|max(?:imum)?|at\s+most|less\s+than|with\s*in|budget(?:\s+of)?)\s*(₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\b",
         re.I,
     ),
     re.compile(
-        r"(?:₹|rs\.?|inr)\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s+ke\s+(?:andar|ander|niche|neeche|under)\b",
+        r"(₹|rs\.?|inr)\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s+ke\s+(?:andar|ander|niche|neeche|under)\b",
         re.I,
     ),
     re.compile(
-        r"\b(\d{2,6})(?:\.(\d{1,2}))?\s+ke\s+(?:andar|ander|niche|neeche)\b",
+        r"()\b(\d{2,6})(?:\.(\d{1,2}))?\s+ke\s+(?:andar|ander|niche|neeche)\b",
         re.I,
     ),
 )
@@ -336,15 +340,22 @@ def extract_chat_limits(user_message: str) -> tuple[Decimal | None, int | None]:
     max_total: Decimal | None = None
     for pat in _PRICE_LIMIT_PATTERNS:
         for match in pat.finditer(masked):
-            whole = match.group(1).replace(",", "")
-            frac = match.group(2)
+            has_currency = bool(match.group(1))
+            whole = match.group(2).replace(",", "")
+            frac = match.group(3)
+            trailing = masked[match.end() : match.end() + 20]
+            if _NON_PRICE_UNIT_AFTER_RE.match(trailing):
+                continue
             raw_num = f"{whole}.{frac}" if frac else whole
             try:
                 dec = Decimal(raw_num).quantize(Decimal("0.01"))
             except Exception:
                 continue
-            if dec > 0:
-                max_total = tighten_max_decimal(max_total, dec)
+            if dec <= 0:
+                continue
+            if not has_currency and dec < Decimal("20"):
+                continue
+            max_total = tighten_max_decimal(max_total, dec)
 
     return max_total, max_eta
 
